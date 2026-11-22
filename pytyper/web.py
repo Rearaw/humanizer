@@ -2,8 +2,11 @@
 
 import hmac
 import os
+import re
 import secrets
 import socket
+import subprocess
+import sys
 import threading
 import time
 import webbrowser
@@ -21,7 +24,17 @@ try:
 except AttributeError:  # pragma: no cover - older Flask
     app.config["JSON_SORT_KEYS"] = False
 
-REMOTE = {"token": "", "urls": [], "hostname": "", "port": 0}
+REMOTE = {
+    "token": "",
+    "port": 0,
+    "hostname": "",
+    "bind": "127.0.0.1",
+    "ips": [],
+    "firewall": {},
+}
+
+FIREWALL_RULE = "Code Typer"
+CREATE_NO_WINDOW = 0x08000000
 
 LOGIN_HTML = r"""<!doctype html>
 <html lang="en">
@@ -51,7 +64,8 @@ LOGIN_HTML = r"""<!doctype html>
 <form method="post" action="/login">
   <h1>Code Typer</h1>
   <p>This typer is shared on your network. Enter the access token printed in the
-     terminal to control it from this device. Keystrokes still go to the host PC.</p>
+     terminal of the host PC (or shown in its <em>Remote access</em> card) to control it
+     from this device. Keystrokes still go to the host PC.</p>
   <input name="token" type="password" placeholder="access token" autofocus autocomplete="current-password">
   <button type="submit">Unlock</button>
   <div class="err">__ERROR__</div>
@@ -118,6 +132,15 @@ main{display:grid; grid-template-columns:minmax(0,1.08fr) minmax(0,.92fr); gap:1
 .card-head{display:flex; align-items:center; justify-content:space-between; gap:12px; margin-bottom:14px}
 .card-head h2{margin:0; font-size:14px; letter-spacing:.8px; text-transform:uppercase; color:#c9d1e6}
 .muted{color:var(--muted); font-size:12.5px}
+[hidden]{display:none !important}
+.kv{display:flex; align-items:center; justify-content:space-between; gap:10px; padding:7px 0;
+    border-bottom:1px solid var(--line-soft); font-size:12.5px}
+.kv:last-of-type{border-bottom:0}
+.kv>span:first-child{color:var(--muted); flex:0 0 auto}
+.kv code{font-family:var(--mono); font-size:12px; color:#9df5d3; word-break:break-all; text-align:right}
+code.cmd{display:block; margin-top:10px; padding:9px 11px; border-radius:9px; background:#0b101a;
+         border:1px solid var(--line-soft); font-family:var(--mono); font-size:11.5px;
+         color:#c6cfe4; word-break:break-all}
 .dropzone{
   border:1.5px dashed #33405c; border-radius:14px; padding:26px 18px; text-align:center;
   background:rgba(109,140,255,.04); transition:border-color .18s, background .18s, transform .18s;
@@ -259,6 +282,22 @@ footer{margin-top:22px; color:#5f6980; font-size:11.5px; display:flex; justify-c
 
   <main>
     <section class="col">
+      <div class="card" id="remote-card">
+        <div class="card-head">
+          <h2>Remote access</h2>
+          <span class="status-pill idle" id="remote-state">checking</span>
+        </div>
+        <div class="kv"><span>This PC</span><code id="remote-address">—</code></div>
+        <div class="kv"><span>Link for other devices</span><code id="remote-url">—</code>
+          <button class="btn mini" id="btn-copy-url" disabled>Copy</button></div>
+        <div class="kv" id="remote-token-row"><span>Access token</span><code id="remote-token">—</code>
+          <button class="btn mini" id="btn-copy-token">Copy</button></div>
+        <div class="kv" id="remote-fw-row"><span>Firewall</span><span class="muted" id="remote-fw">—</span></div>
+        <p class="muted" id="remote-note" style="margin:10px 0 0"></p>
+        <code class="cmd" id="remote-cmd" hidden></code>
+        <button class="btn mini" id="btn-copy-cmd" hidden style="margin-top:8px">Copy command</button>
+      </div>
+
       <div class="card">
         <div class="card-head"><h2>Source</h2><span class="muted" id="ws-name"></span></div>
         <div class="dropzone" id="dropzone">
@@ -362,7 +401,7 @@ footer{margin-top:22px; color:#5f6980; font-size:11.5px; display:flex; justify-c
 const S = {
   schema: [], settings: {}, presets: [], workspace: null, vscode: {installed:false},
   status: {}, selected: null, preview: null, target: null, tab: "basic",
-  onlyRecommended: true, search: "", selectedEmpty: false,
+  onlyRecommended: true, search: "", selectedEmpty: false, remote: null,
 };
 
 const $ = (id) => document.getElementById(id);
@@ -913,29 +952,85 @@ async function refreshWorkspace() {
     const data = await api("/api/state");
     S.workspace = data.workspace;
     S.vscode = data.vscode;
+    S.remote = data.remote;
     if (S.workspace) $("ws-name").textContent = S.workspace.name;
     renderTree();
     renderStats();
     updatePills(data.driver);
+    renderRemote(data.remote);
   } catch { /* ignore */ }
 }
 
 /* ---------- init ---------- */
-function renderRemote(remote) {
-  const pill = $("pill-remote");
-  if (!remote || !remote.enabled) {
-    pill.hidden = true;
-    $("foot-mode").textContent =
-      "Local only · 127.0.0.1 · keys are injected with the Interception driver";
-    return;
+async function copyText(text) {
+  if (!text) return false;
+  try {
+    if (navigator.clipboard && window.isSecureContext) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch { /* fall back below */ }
+  try {
+    const area = document.createElement("textarea");
+    area.value = text;
+    area.style.position = "fixed";
+    area.style.opacity = "0";
+    document.body.appendChild(area);
+    area.select();
+    const ok = document.execCommand("copy");
+    area.remove();
+    return ok;
+  } catch {
+    return false;
   }
-  pill.hidden = false;
-  const urls = remote.urls || [];
-  $("txt-remote").textContent = "Remote on" + (urls.length ? " · " + urls[0].replace(/^https?:\/\//, "") : "");
-  pill.title = urls.join("\n") || "Remote control enabled";
-  $("foot-mode").textContent =
-    "Remote control on " + (remote.hostname || "this PC") +
-    " · keystrokes are injected here only";
+}
+
+function copyWithToast(text, label) {
+  copyText(text).then(ok => toast(ok ? label + " copied" : "Copy failed — select it manually", ok ? "ok" : "error"));
+}
+
+function renderRemote(remote) {
+  remote = remote || {};
+  const enabled = !!remote.enabled;
+  const pill = $("pill-remote");
+
+  pill.hidden = !enabled;
+  if (enabled) {
+    $("txt-remote").textContent = "Remote on · " + (remote.address || "");
+    pill.title = (remote.urls || []).join("\n");
+  }
+
+  const state = $("remote-state");
+  state.textContent = enabled ? "remote on" : "local only";
+  state.className = "status-pill " + (enabled ? "typing" : "idle");
+
+  $("remote-address").textContent = remote.address || "no network address found";
+  const url = enabled ? ((remote.urls || [])[0] || "") : "";
+  $("remote-url").textContent = url || "not reachable from other devices";
+  $("btn-copy-url").disabled = !url;
+  $("remote-token-row").hidden = !enabled;
+  $("remote-token").textContent = remote.token || "—";
+
+  const rule = remote.firewall || {};
+  let firewallText = "—";
+  if (!enabled) firewallText = "not needed while local only";
+  else if (rule.summary) firewallText = rule.summary;
+  $("remote-fw").textContent = firewallText;
+  $("remote-fw-row").hidden = !enabled;
+
+  $("remote-note").textContent = enabled
+    ? "Open the link on a phone or tablet on the same network, then accept the token. Keystrokes are still injected on this PC only."
+    : "Other devices cannot reach this typer yet. Start it with the command below (or add --remote to run_web.py), then reopen this page.";
+
+  const needsRule = enabled && rule.command && !rule.present && !rule.existing;
+  const command = needsRule ? rule.command : (enabled ? "" : (remote.start_command || ""));
+  $("remote-cmd").hidden = !command;
+  $("btn-copy-cmd").hidden = !command;
+  $("remote-cmd").textContent = command;
+
+  $("foot-mode").textContent = enabled
+    ? "Remote control on " + (remote.hostname || "this PC") + " (" + (remote.address || "") + ") · keystrokes are injected here only"
+    : "Local only · 127.0.0.1 · keys are injected with the Interception driver";
 }
 
 function updatePills(driver) {
@@ -957,6 +1052,7 @@ async function init() {
     S.presets = data.presets;
     S.workspace = data.workspace;
     S.vscode = data.vscode;
+    S.remote = data.remote;
     $("config-path").textContent = data.config_path ? "Settings: " + data.config_path : "";
     updatePills(data.driver);
     renderRemote(data.remote);
@@ -969,9 +1065,25 @@ async function init() {
       renderTree();
     }
     updateStatus(data.status);
+    pollRemoteDiagnosis();
   } catch (error) {
     setTimeout(init, 1500);
   }
+}
+
+function pollRemoteDiagnosis() {
+  let tries = 0;
+  const tick = async () => {
+    const rule = (S.remote && S.remote.firewall) || {};
+    if (!rule.summary || rule.summary !== "checking..." || ++tries > 8) return;
+    try {
+      const data = await api("/api/state");
+      S.remote = data.remote;
+      renderRemote(data.remote);
+    } catch { /* server busy */ }
+    setTimeout(tick, 1200);
+  };
+  setTimeout(tick, 1200);
 }
 
 $("btn-files").addEventListener("click", () => $("input-files").click());
@@ -1006,6 +1118,10 @@ $("btn-new-file").addEventListener("click", () => createEntry("file"));
 $("btn-new-folder").addEventListener("click", () => createEntry("folder"));
 $("btn-save-settings").addEventListener("click", saveSettings);
 $("btn-recommended").addEventListener("click", () => applyPreset("natural"));
+
+$("btn-copy-url").addEventListener("click", () => copyWithToast($("remote-url").textContent, "Link"));
+$("btn-copy-token").addEventListener("click", () => copyWithToast($("remote-token").textContent, "Token"));
+$("btn-copy-cmd").addEventListener("click", () => copyWithToast($("remote-cmd").textContent, "Command"));
 
 document.querySelectorAll(".seg button").forEach(button => {
   button.addEventListener("click", () => {
@@ -1058,49 +1174,246 @@ def _driver_info():
     return data
 
 
-def _lan_urls(port):
-    """IPv4 addresses other devices on the LAN can use to reach this typer."""
-    addresses = set()
+def _lan_ips():
+    """IPv4 addresses a phone or tablet on the same network can use, best first."""
+    found = []
+
+    def add(address):
+        if not address or address.startswith(("127.", "169.254.", "0.")):
+            return
+        if address not in found:
+            found.append(address)
+
+    # The interface that carries the default route is the one other devices see.
+    for target in ("8.8.8.8", "1.1.1.1"):
+        try:
+            probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            try:
+                probe.connect((target, 80))
+                add(probe.getsockname()[0])
+            finally:
+                probe.close()
+        except OSError:
+            pass
+        if found:
+            break
+
     try:
         for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
-            addresses.add(info[4][0])
+            add(info[4][0])
     except OSError:
         pass
+    return found
+
+
+def _netsh(*args):
     try:
-        probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        try:
-            probe.connect(("8.8.8.8", 80))
-            addresses.add(probe.getsockname()[0])
-        finally:
-            probe.close()
+        result = subprocess.run(["netsh", "advfirewall", "firewall", *args],
+                                capture_output=True, text=True, timeout=15,
+                                creationflags=CREATE_NO_WINDOW)
+        return result.returncode, ((result.stdout or "") + (result.stderr or "")).strip()
+    except (OSError, subprocess.SubprocessError) as exc:  # pragma: no cover - env dependent
+        return 1, str(exc)
+
+
+def _powershell(command, timeout=12):
+    try:
+        result = subprocess.run(
+            ["powershell", "-NoProfile", "-NonInteractive", "-Command", command],
+            capture_output=True, text=True, timeout=timeout,
+            creationflags=CREATE_NO_WINDOW)
+        return (result.stdout or "").strip()
+    except (OSError, subprocess.SubprocessError):  # pragma: no cover - env dependent
+        return ""
+
+
+def _existing_program_rule(executable):
+    """Find an inbound allow rule that already covers this Python build."""
+    code, output = _netsh("show", "rule", "name=all", "dir=in", "verbose")
+    if code != 0 or not output:
+        return None
+    wanted = os.path.basename(executable).lower()
+    best = None
+    for block in _RULE_SPLIT.split(output):
+        fields = {}
+        for line in block.splitlines():
+            key, sep, value = line.partition(":")
+            if sep:
+                fields[key.strip().lower()] = value.strip()
+        program = fields.get("program", "")
+        if not program or os.path.basename(program).lower() != wanted:
+            continue
+        if fields.get("enabled", "").lower() != "yes":
+            continue
+        if fields.get("direction", "").lower() != "in":
+            continue
+        if fields.get("action", "").lower() != "allow":
+            continue
+        protocol = fields.get("protocol", "").lower()
+        if protocol not in ("tcp", "any"):
+            continue
+        rule = {
+            "name": fields.get("description") or fields.get("rule name") or wanted,
+            "profiles": fields.get("profiles", ""),
+            "protocol": protocol,
+        }
+        if "public" in rule["profiles"].lower() or "any" in rule["profiles"].lower():
+            return rule
+        best = best or rule
+    return best
+
+
+def _network_profile():
+    """Name and category (public/private/domain) of the active connection."""
+    output = _powershell(
+        "Get-NetConnectionProfile | Where-Object { $_.IPv4Connectivity -ne 'Disconnected' } "
+        "| Select-Object -First 1 | ForEach-Object { $_.Name + '|' + $_.NetworkCategory }")
+    for line in reversed(output.splitlines()):
+        name, _, category = line.partition("|")
+        if category.strip():
+            return name.strip(), category.strip().lower()
+    return "", ""
+
+
+_RULE_SPLIT = re.compile(r"(?m)^-{5,}\s*$")
+
+
+def _firewall_summary(status):
+    if status.get("added"):
+        return "inbound rule added"
+    if status.get("existing"):
+        return f"allowed by the existing '{status['existing']}' rule"
+    if status.get("category") == "public":
+        network = status.get("network") or "this network"
+        return f"blocked: '{network}' is set to Public - switch it to Private or add the rule"
+    if status.get("error"):
+        return "not allowed yet - add the rule below (needs Administrator)"
+    return "unknown"
+
+
+def ensure_firewall_rule(port, executable=None):
+    """Check inbound TCP on `port`; try to add a rule; explain what is missing."""
+    executable = executable or sys.executable
+    name = f"{FIREWALL_RULE} {port}"
+    command = (f'netsh advfirewall firewall add rule name="{name}" dir=in '
+               f'action=allow protocol=TCP localport={port} profile=any')
+    status = {"name": name, "port": port, "present": False, "added": False,
+              "existing": "", "error": "", "network": "", "category": "",
+              "command": command, "summary": ""}
+
+    code, _output = _netsh("show", "rule", f"name={name}")
+    if code == 0:
+        status["present"] = True
+        status["summary"] = "inbound rule present"
+        return status
+
+    code, output = _netsh("add", "rule", f"name={name}", "dir=in", "action=allow",
+                          "protocol=TCP", f"localport={port}", "profile=any", "enable=yes")
+    if code == 0:
+        status.update({"present": True, "added": True})
+        status["summary"] = _firewall_summary(status)
+        return status
+    status["error"] = output.splitlines()[-1] if output else "netsh could not add the rule"
+
+    rule = _existing_program_rule(executable)
+    if rule:
+        status["existing"] = rule["name"]
+        status["profiles"] = rule["profiles"]
+        if "public" in rule["profiles"].lower() or "any" in rule["profiles"].lower():
+            status["present"] = True
+    if not status["present"]:
+        status["network"], status["category"] = _network_profile()
+    status["summary"] = _firewall_summary(status)
+    return status
+
+
+def _diagnose_firewall(port, executable):
+    """Slow firewall probing, kept off the startup path."""
+    try:
+        status = ensure_firewall_rule(port, executable)
+    except Exception as exc:  # pragma: no cover - defensive
+        status = {"name": f"{FIREWALL_RULE} {port}", "port": port, "present": False,
+                  "added": False, "existing": "", "error": str(exc),
+                  "network": "", "category": "",
+                  "command": (f'netsh advfirewall firewall add rule name="{FIREWALL_RULE} '
+                              f'{port}" dir=in action=allow protocol=TCP localport={port} profile=any'),
+                  "summary": "not allowed yet - add the rule below (needs Administrator)"}
+    REMOTE["firewall"] = status
+    summary = status.get("summary") or ""
+    if summary:
+        print(f"Firewall: {summary}")
+    if not status.get("present") and not status.get("existing"):
+        print(f"  run once as Administrator: {status.get('command')}")
+
+
+def _token_path():
+    return Path.home() / ".pytyper_token"
+
+
+def _saved_token():
+    try:
+        return _token_path().read_text(encoding="utf-8").strip()
     except OSError:
+        return ""
+
+
+def _save_token(token):
+    try:
+        _token_path().write_text(token + "\n", encoding="utf-8")
+    except OSError:  # pragma: no cover - read-only home
         pass
-    return [f"http://{addr}:{port}/" for addr in sorted(addresses)
-            if not addr.startswith("127.") and addr != "0.0.0.0"]
 
 
-def configure_remote(port, token=None):
-    """Enable token protected remote control and return the URLs to share."""
-    token = (token or os.environ.get("TYPER_TOKEN") or "").strip()
-    if not token:
-        token = secrets.token_urlsafe(9)
+def configure_remote(port, token=None, bind="0.0.0.0", firewall=True):
+    """Remember how the UI can be reached; enable tokens when it is remote."""
+    remote = bind not in ("127.0.0.1", "localhost", "::1", "")
+    token = (token or os.environ.get("TYPER_TOKEN") or "").strip() if remote else ""
+    if remote:
+        # Reuse the token so a phone's bookmarked link keeps working after a
+        # restart instead of needing the new one from the terminal.
+        token = token or _saved_token()
+        if not token:
+            token = secrets.token_urlsafe(9)
+            _save_token(token)
+    ips = _lan_ips()
     REMOTE.update({
         "token": token,
         "port": port,
         "hostname": socket.gethostname(),
-        "urls": _lan_urls(port),
+        "bind": bind,
+        "ips": ips,
+        "firewall": ({"name": f"{FIREWALL_RULE} {port}", "port": port, "present": False,
+                      "added": False, "existing": "", "error": "", "network": "",
+                      "category": "", "command": "", "summary": "checking..."}
+                     if remote else {}),
     })
+    if remote and firewall:
+        worker = threading.Thread(target=_diagnose_firewall, args=(port, sys.executable),
+                                  daemon=True, name="pytyper-firewall")
+        worker.start()
     return remote_info()
 
 
 def remote_info():
+    remote = REMOTE["bind"] not in ("127.0.0.1", "localhost", "::1", "")
     token = REMOTE["token"]
-    urls = [f"{url}?token={token}" if token else url for url in REMOTE["urls"]]
+    port = REMOTE["port"]
+    address = f"{REMOTE['ips'][0]}:{port}" if REMOTE["ips"] and port else ""
+    plain = [f"http://{ip}:{port}/" for ip in REMOTE["ips"]] if port else []
+    urls = [f"{url}?token={token}" if token else url for url in plain]
     return {
-        "enabled": bool(token),
-        "hostname": REMOTE["hostname"],
-        "urls": urls,
+        "enabled": bool(remote and token),
+        "reachable": remote,
         "token": token,
+        "hostname": REMOTE["hostname"],
+        "ip": REMOTE["ips"][0] if REMOTE["ips"] else "",
+        "port": port,
+        "address": address,
+        "urls": urls,
+        "plain_urls": plain,
+        "ips": list(REMOTE["ips"]),
+        "firewall": REMOTE["firewall"],
+        "start_command": f"python run_web.py --remote --port {port or 5000}",
     }
 
 
@@ -1372,20 +1685,29 @@ def too_large(_error):
     return jsonify({"ok": False, "error": "Upload is larger than 64 MB."}), 413
 
 
-def run(host="127.0.0.1", port=5000, open_browser=True, remote=False, token=None):
+def run(host="", port=5000, open_browser=True, remote=True, token=None, firewall=True):
     if not config.loaded_path:
         config.load_config(os.path.join(os.path.dirname(os.path.abspath(__file__)), "config.json"))
     workspace.load_last()
-    if remote and host in ("127.0.0.1", "localhost", ""):
-        host = "0.0.0.0"
-    if remote or host not in ("127.0.0.1", "localhost"):
-        info = configure_remote(port, token)
-        print("Remote control enabled (typing still happens on this PC only):")
-        for url in info["urls"] or [f"http://<this-pc>:{port}/?token={info['token']}"]:
-            print(f"  {url}")
-        print(f"Access token: {info['token']}")
+    if not host:
+        host = "0.0.0.0" if remote else "127.0.0.1"
+
+    info = configure_remote(port, token, bind=host, firewall=firewall)
     local_url = f"http://127.0.0.1:{port}/"
     if open_browser:
         threading.Timer(1.0, lambda: webbrowser.open(local_url)).start()
+
     print(f"Code Typer web UI: {local_url}")
+    if info["enabled"]:
+        print("Remote control (typing still happens on this PC only):")
+        for url in info["urls"]:
+            print(f"  {url}")
+        print(f"Access token: {info['token']}")
+        print("Firewall: checking inbound access to this port…")
+    else:
+        print("Local only. To control this typer from another device run:")
+        print(f"  {info['start_command']}")
+        if info["address"]:
+            print(f"  this PC on the network: {info['address']}")
+
     app.run(host=host, port=port, debug=False, threaded=True)
