@@ -355,7 +355,7 @@ footer{margin-top:22px; color:#5f6980; font-size:11.5px; display:flex; justify-c
             <button class="btn danger" id="btn-stop" disabled>Stop</button>
           </div>
           <div class="progress"><div id="bar"></div></div>
-          <div class="progress-meta"><span id="counts">0 / 0 blocks</span><span id="corrections">0 fixes</span><span id="elapsed">0:00</span></div>
+          <div class="progress-meta"><span id="counts">0 / 0 blocks</span><span id="mistakes">0 typos</span><span id="corrections">0 fixes</span><span id="elapsed">0:00</span></div>
           <p class="muted" id="run-message" style="margin:10px 0 0"></p>
           <details class="preview"><summary>Preview source</summary><pre id="preview"></pre></details>
         </div>
@@ -367,6 +367,7 @@ footer{margin-top:22px; color:#5f6980; font-size:11.5px; display:flex; justify-c
           <div class="seg">
             <button data-tab="basic" class="active">Basic</button>
             <button data-tab="advanced">Advanced</button>
+            <button data-tab="drunken">Drunken</button>
           </div>
         </div>
         <div class="presets" id="presets"></div>
@@ -909,6 +910,9 @@ function updateStatus(status) {
   pill.className = "status-pill " + (status.phase || "idle");
   $("bar").style.width = (status.percent || 0) + "%";
   $("counts").textContent = (status.current || 0) + " / " + (status.total || 0) + " blocks";
+  const typos = status.mistakes || 0;
+  $("mistakes").textContent = typos + (typos === 1 ? " typo" : " typos");
+  $("mistakes").title = status.last_mistake || "Words finished wrongly and then corrected";
   const fixes = status.corrections || 0;
   $("corrections").textContent = fixes + (fixes === 1 ? " fix" : " fixes");
   $("corrections").title = status.last_correction || "Lines retyped after auto-complete interference";

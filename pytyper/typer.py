@@ -4,26 +4,32 @@ import time
 import interception
 
 from . import clipboard, config
+from .drunken import DrunkenTypist
 
 
 class Typer:
     """Types source text through Interception and verifies what landed.
 
     A `MouseController` may be supplied so thinking pauses can include a small
-    wheel scroll, and `verify_lines` checks every finished line against the
-    source (defeating auto-complete / auto-bracket interference).
+    wheel scroll, `verify_lines` checks every finished line against the source
+    (defeating auto-complete / auto-bracket interference) and `drunken` adds
+    occasional human typos that are corrected right after the word.
     """
 
-    def __init__(self, mouse=None, verify_lines=None, guard=None, on_correction=None):
+    def __init__(self, mouse=None, verify_lines=None, guard=None, on_correction=None,
+                 drunken=None, on_mistake=None):
         self.word_len = 0
         self.words_since_think = 0
         self.mouse = mouse
         self.guard = guard
         self.on_correction = on_correction
+        self.on_mistake = on_mistake
         if verify_lines is None:
             verify_lines = bool(getattr(config.cfg, "VERIFY_TYPED_LINES", True))
         self.verify_lines = verify_lines
+        self.drunken = DrunkenTypist() if drunken is None else drunken
         self.corrections = 0
+        self.mistakes = 0
         self._line = ""
 
     def _press(self, key: str, delay_ms: int):
@@ -68,28 +74,62 @@ class Typer:
             controller.wait_while_paused()
             if controller.is_stopped():
                 return
+            if ch not in " \n\t":
+                word += ch
+                continue
+            if word:
+                self._type_word(word)
+                word = ""
+                self._word_finished()
             if ch == "\t":
                 for _ in range(cfg.TAB_SPACES):
                     self._line += " "
                     self._press(" ", cfg.BASE_CHAR_DELAY_MS)
-                continue
-            if ch == "\n":
-                if word:
-                    self._word_finished()
-                    word = ""
-                self._verify_line()
-                self._press("\n", cfg.BASE_CHAR_DELAY_MS + random.randint(0, 40))
-                continue
-            if ch == " ":
-                if word:
-                    self._word_finished()
-                    word = ""
+            elif ch == " ":
                 self._line += " "
                 self._press(" ", cfg.BASE_CHAR_DELAY_MS + random.randint(0, 30))
-                continue
-            word += ch
-            self._line += ch
-            self._press(ch, self._char_delay(len(word)))
+            else:
+                self._verify_line()
+                self._press("\n", cfg.BASE_CHAR_DELAY_MS + random.randint(0, 40))
+        if word:
+            self._type_word(word)
+            self._word_finished()
+
+    def _type_run(self, text: str, extra_ms: int = 0):
+        from . import controller
+        for position, ch in enumerate(text, start=1):
+            if controller.is_stopped():
+                return
+            controller.wait_while_paused()
+            self._press(ch, self._char_delay(position) + extra_ms)
+
+    def _type_word(self, word: str):
+        """Type one word, sometimes with a typo that is fixed right after it."""
+        from . import controller
+        cfg = config.cfg
+        plan = self.drunken.plan(word) if self.drunken is not None else None
+        if plan is None:
+            self._type_run(word)
+            self._line += word
+            return
+
+        # Finish the word the wrong way, realise it, then delete and retype it.
+        self._type_run(plan.text)
+        time.sleep(max(0, int(getattr(cfg, "DRUNKEN_PAUSE_MS", 350))) / 1000.0)
+        for _ in plan.text:
+            if controller.is_stopped():
+                return
+            self._press("backspace", random.randint(40, 90))
+        extra = max(0, int(getattr(cfg, "DRUNKEN_RETYPE_EXTRA_MS", 45)))
+        self._type_run(word, extra_ms=extra)
+        self._line += word
+
+        self.mistakes += 1
+        if self.on_mistake is not None:
+            try:
+                self.on_mistake(word, plan.text)
+            except Exception:
+                pass
 
     def flush(self):
         """Verify the trailing line and clean auto-inserted whitespace."""

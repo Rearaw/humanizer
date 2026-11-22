@@ -24,6 +24,16 @@ class Config:
     VERIFY_TYPED_LINES: bool = True
     VERIFY_RETRY_EXTRA_MS: int = 100
     VERIFY_MAX_RETRIES: int = 2
+    DRUNKEN_ENABLED: bool = True
+    KEYBOARD_LAYOUT: str = "dvorak"
+    DRUNKEN_LEVEL: str = "medium"
+    DRUNKEN_LONG_WORD_BOOST_PERCENT: int = 50
+    DRUNKEN_LONG_WORD_MIN: int = 6
+    DRUNKEN_MISTAKE_SUBSTITUTE: bool = True
+    DRUNKEN_MISTAKE_OMIT: bool = True
+    DRUNKEN_MISTAKE_DOUBLE: bool = True
+    DRUNKEN_PAUSE_MS: int = 350
+    DRUNKEN_RETYPE_EXTRA_MS: int = 45
     UNIT_FALLBACK_LINES: int = 20
     SOURCE_PATH: str = ""
     START_DELAY_MS: int = 5000

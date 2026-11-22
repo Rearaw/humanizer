@@ -33,6 +33,8 @@ status = {
     "devices": {},
     "corrections": 0,
     "last_correction": "",
+    "mistakes": 0,
+    "last_mistake": "",
 }
 
 
@@ -94,6 +96,15 @@ def note_correction(expected, actual):
         status["last_correction"] = f"fixed line: wanted {expected!r}, found {actual!r}"
         if status.get("phase") == "typing":
             status["message"] = "Typing (fixed an auto-completed line)"
+
+
+def note_mistake(word, wrong):
+    """Called by the Typer whenever a word was mistyped and then corrected."""
+    with _lock:
+        status["mistakes"] = int(status.get("mistakes") or 0) + 1
+        status["last_mistake"] = f"typed {wrong!r}, corrected to {word!r}"
+        if status.get("phase") == "typing":
+            status["message"] = "Typing (fixing a typo)"
 
 
 def _countdown(seconds):
@@ -196,7 +207,7 @@ def _run(source_path, state_path, keyboard, mouse, start_delay_ms, focus_vscode,
         verify = bool(getattr(config.cfg, "VERIFY_TYPED_LINES", True)) and bool(window_hwnd)
         guard = (lambda: vscode.is_foreground(window_hwnd)) if verify else None
         typer = Typer(mouse=mouse_ctrl, verify_lines=verify, guard=guard,
-                      on_correction=note_correction)
+                      on_correction=note_correction, on_mistake=note_mistake)
 
         _update(phase="typing", message="Typing")
 
@@ -224,10 +235,10 @@ def _run(source_path, state_path, keyboard, mouse, start_delay_ms, focus_vscode,
             _sleep(pause_ms * 0.6 / 1000.0)
 
             store.set_index(i + 1)
-            _update(current=i + 1, corrections=typer.corrections)
+            _update(current=i + 1, corrections=typer.corrections, mistakes=typer.mistakes)
 
         typer.flush()
-        _update(corrections=typer.corrections)
+        _update(corrections=typer.corrections, mistakes=typer.mistakes)
 
         _update(running=False, paused=False, phase="done", message="Done",
                 finished_at=time.time(), percent=100)
@@ -253,7 +264,7 @@ def start(source_path, state_path=".typer_state.json", keyboard=None, mouse=None
     _update(running=False, paused=False, phase="starting", current=0, total=0,
             percent=0, message="Starting", source=source_path, target=target_file or "",
             started_at=None, finished_at=None, error="", devices={},
-            corrections=0, last_correction="")
+            corrections=0, last_correction="", mistakes=0, last_mistake="")
 
     _thread = threading.Thread(
         target=_run,
