@@ -1,0 +1,15 @@
+# Build output (PlatformIO / Python)
+.pio/
+__pycache__/
+*.py[cod]
+
+# Driver binaries and installer
+Interception/
+
+# Local runtime data kept out of version control
+uploads/
+.typer_state.json
+.typer_state*.json
+
+# Uploaded retype workspaces
+.retype/
