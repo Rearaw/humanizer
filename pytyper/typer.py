@@ -3,8 +3,15 @@ import time
 
 import interception
 
-from . import clipboard, config
+try:
+    from interception.exceptions import UnknownKeyError
+except Exception:  # pragma: no cover - older driver builds
+    class UnknownKeyError(LookupError):
+        pass
+
+from . import clipboard, config, textsafe
 from .drunken import DrunkenTypist
+from .ergonomics import Ergonomics
 
 
 class Typer:
@@ -17,7 +24,7 @@ class Typer:
     """
 
     def __init__(self, mouse=None, verify_lines=None, guard=None, on_correction=None,
-                 drunken=None, on_mistake=None):
+                 drunken=None, on_mistake=None, ergonomics=None):
         self.word_len = 0
         self.words_since_think = 0
         self.mouse = mouse
@@ -28,19 +35,47 @@ class Typer:
             verify_lines = bool(getattr(config.cfg, "VERIFY_TYPED_LINES", True))
         self.verify_lines = verify_lines
         self.drunken = DrunkenTypist() if drunken is None else drunken
+        self.ergonomics = Ergonomics() if ergonomics is None else ergonomics
         self.corrections = 0
         self.mistakes = 0
+        self.words = 0
+        self.skips = 0
+        self.last_skip = ""
         self._line = ""
+        self._last_key = None
 
-    def _press(self, key: str, delay_ms: int):
-        interception.key_down(key, delay=0)
-        interception.key_up(key, delay=0)
+    def _skip(self, char: str):
+        self.skips += 1
+        self.last_skip = char
+
+    def _press(self, key: str, delay_ms: int) -> bool:
+        # Pause *before* the key so the computed delay belongs to the reach
+        # from the previous key to this one (a9 is slower than ai).
         if delay_ms > 0:
             time.sleep(delay_ms / 1000.0)
+        try:
+            interception.key_down(key, delay=0)
+            interception.key_up(key, delay=0)
+        except UnknownKeyError:
+            # The source is normally sanitised before it reaches the Typer,
+            # but never let one bad character abort a whole session.
+            self._skip(key)
+            return False
+        return True
 
-    def _char_delay(self, word_length: int) -> int:
+    def goto_home(self):
+        """Put the caret at the start of the document (Ctrl+Home)."""
+        with interception.hold_key("ctrl"):
+            self._press("home", 0)
+
+    def goto_end(self):
+        """Put the caret at the end of the document (Ctrl+End)."""
+        with interception.hold_key("ctrl"):
+            self._press("end", 0)
+
+    def _legacy_char_delay(self, position: int) -> int:
         cfg = config.cfg
-        delay_ms = cfg.BASE_CHAR_DELAY_MS + word_length * 6
+        delay_ms = cfg.BASE_CHAR_DELAY_MS + position * 6
         if delay_ms < cfg.MIN_CHAR_DELAY_MS:
             delay_ms = cfg.MIN_CHAR_DELAY_MS
         if delay_ms > cfg.MAX_CHAR_DELAY_MS:
@@ -50,11 +85,39 @@ class Typer:
             delay_ms = 10
         return delay_ms
 
+    def _char_delay(self, char: str, position: int, word_length: int) -> int:
+        """Delay after `char`, using hand travel when ergonomics is enabled."""
+        if self.ergonomics is not None:
+            delay = self.ergonomics.delay(self._last_key, char, position, word_length)
+            if delay is not None:
+                return delay
+        return self._legacy_char_delay(position)
+
     def _think(self):
         cfg = config.cfg
-        time.sleep(random.randint(cfg.THINK_PAUSE_MIN_MS, cfg.THINK_PAUSE_MAX_MS) / 1000.0)
+        delay = random.randint(cfg.THINK_PAUSE_MIN_MS, cfg.THINK_PAUSE_MAX_MS)
+        if not self._sleep_ms(delay):
+            return
         if self.mouse is not None:
             self.mouse.thinking_scroll()
+
+    def _sleep_ms(self, delay_ms) -> bool:
+        """Sleep while staying responsive to Stop/Pause. Returns False if stopped."""
+        from . import controller
+        remaining = max(0.0, float(delay_ms)) / 1000.0
+        last = time.monotonic()
+        while remaining > 0:
+            if controller.is_stopped():
+                return False
+            controller.wait_while_paused()
+            if controller.is_stopped():
+                return False
+            now = time.monotonic()
+            remaining -= now - last
+            last = now
+            if remaining > 0:
+                time.sleep(min(0.02, remaining))
+        return True
 
     def _word_finished(self):
         cfg = config.cfg
@@ -75,61 +138,103 @@ class Typer:
             if controller.is_stopped():
                 return
             if ch not in " \n\t":
-                word += ch
+                if textsafe.is_supported(ch):
+                    word += ch
+                else:
+                    self._skip(ch)
                 continue
             if word:
                 self._type_word(word)
+                if controller.is_stopped():
+                    return
                 word = ""
                 self._word_finished()
             if ch == "\t":
                 for _ in range(cfg.TAB_SPACES):
                     self._line += " "
-                    self._press(" ", cfg.BASE_CHAR_DELAY_MS)
+                    self._press(" ", self._char_delay(" ", 1, 1))
+                    self._last_key = " "
             elif ch == " ":
                 self._line += " "
-                self._press(" ", cfg.BASE_CHAR_DELAY_MS + random.randint(0, 30))
+                self._press(" ", self._char_delay(" ", 1, 1))
+                self._last_key = " "
             else:
                 self._verify_line()
-                self._press("\n", cfg.BASE_CHAR_DELAY_MS + random.randint(0, 40))
+                self._press("\n", self._char_delay("\n", 1, 1))
+                self._last_key = "\n"
+                if not self._sleep_ms(getattr(cfg, "NEWLINE_DELAY_MS", 50)):
+                    return
         if word:
             self._type_word(word)
-            self._word_finished()
+            if not controller.is_stopped():
+                self._word_finished()
 
-    def _type_run(self, text: str, extra_ms: int = 0):
+    def _type_run(self, text: str, extra_ms: int = 0) -> str:
+        """Type a run of characters, returning the part actually accepted."""
         from . import controller
+        typed = []
         for position, ch in enumerate(text, start=1):
             if controller.is_stopped():
-                return
+                return "".join(typed)
             controller.wait_while_paused()
-            self._press(ch, self._char_delay(position) + extra_ms)
+            if controller.is_stopped():
+                return "".join(typed)
+            if not textsafe.is_supported(ch):
+                self._skip(ch)
+                continue
+            if self._press(ch, self._char_delay(ch, position, len(text)) + extra_ms):
+                typed.append(ch)
+                self._last_key = ch
+        return "".join(typed)
 
     def _type_word(self, word: str):
         """Type one word, sometimes with a typo that is fixed right after it."""
         from . import controller
         cfg = config.cfg
+        self.ergonomics.begin_word(word)
         plan = self.drunken.plan(word) if self.drunken is not None else None
         if plan is None:
-            self._type_run(word)
-            self._line += word
+            typed = self._type_run(word)
+            if controller.is_stopped():
+                return
+            self._line += typed
+            if typed:
+                self.words += 1
+            self.ergonomics.end_word(typed or word)
             return
 
         # Finish the word the wrong way, realise it, then delete and retype it.
-        self._type_run(plan.text)
-        time.sleep(max(0, int(getattr(cfg, "DRUNKEN_PAUSE_MS", 350))) / 1000.0)
-        for _ in plan.text:
+        wrong = self._type_run(plan.text)
+        if controller.is_stopped():
+            return
+        notice = max(0, int(getattr(cfg, "DRUNKEN_PAUSE_MS", 350)))
+        notice = int(notice * random.uniform(0.6, 1.5))
+        if not self._sleep_ms(notice):
+            return
+        for _ in wrong:
             if controller.is_stopped():
                 return
-            self._press("backspace", random.randint(40, 90))
+            controller.wait_while_paused()
+            if controller.is_stopped():
+                return
+            self._press("backspace", self._char_delay("\b", 1, 1))
+            self._last_key = "\b"
         extra = max(0, int(getattr(cfg, "DRUNKEN_RETYPE_EXTRA_MS", 45)))
-        self._type_run(word, extra_ms=extra)
-        self._line += word
+        typed = self._type_run(word, extra_ms=extra)
+        if controller.is_stopped():
+            return
+        self._line += typed
+        if typed:
+            self.words += 1
+        self.ergonomics.end_word(typed or word)
 
-        self.mistakes += 1
-        if self.on_mistake is not None:
-            try:
-                self.on_mistake(word, plan.text)
-            except Exception:
-                pass
+        if wrong:
+            self.mistakes += 1
+            if self.on_mistake is not None:
+                try:
+                    self.on_mistake(word, plan.text)
+                except Exception:
+                    pass
 
     def flush(self):
         """Verify the trailing line and clean auto-inserted whitespace."""
@@ -192,7 +297,11 @@ class Typer:
         for ch in expected:
             if controller.is_stopped():
                 return
-            self._press(ch, config.cfg.BASE_CHAR_DELAY_MS + extra)
+            if not textsafe.is_supported(ch):
+                self._skip(ch)
+                continue
+            if self._press(ch, config.cfg.BASE_CHAR_DELAY_MS + extra):
+                self._last_key = ch
 
     def _report(self, expected: str, actual: str):
         if self.on_correction is None:
@@ -210,6 +319,12 @@ class Typer:
         if not self._guard_ok():
             return
 
+        # Home/End/Ctrl+C break the physical chain; the next real character
+        # should start from a neutral position unless a line is retyped.
+        self._last_key = None
+        # Let the editor finish processing the last character before copying.
+        if not self._sleep_ms(50):
+            return
         retries = max(0, int(getattr(config.cfg, "VERIFY_MAX_RETRIES", 2)))
         for attempt in range(retries + 1):
             actual = self._copy_line()

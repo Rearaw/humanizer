@@ -152,6 +152,13 @@ def retype_root(path):
     return Path(*parts[:index + 1])
 
 
+def reset_retype_file(source, workspace_root=None) -> Path:
+    """Create the mirrored copy (if needed) and truncate it for a fresh run."""
+    target = retype_file_for(source, workspace_root)
+    target.write_text("", encoding="utf-8")
+    return target
+
+
 def _window_hint(target):
     """Title prefix that identifies the VS Code window for `target`.
 
@@ -345,7 +352,8 @@ def _focus_after_startup(target=None, delay: float = 2.0):
     timer.start()
 
 
-def open_path(path, create_file: bool = False, workspace_root=None):
+def open_path(path, create_file: bool = False, workspace_root=None, reuse: bool = False,
+              schedule_focus: bool = True):
     """Open a folder or file in VS Code, creating a mirrored retype copy."""
     path = Path(path).resolve()
     if not path.exists():
@@ -368,12 +376,16 @@ def open_path(path, create_file: bool = False, workspace_root=None):
 
     cli = find_cli()
     if cli:
+        # `-n` opens a fresh window (single-file start); `-r` reuses the last
+        # active window so a queue can switch files inside one editor window.
+        window_flag = "-r" if reuse else "-n"
         command = (
-            f'cmd /c cd /d "{folder}" && "{cli}" -n '
+            f'cmd /c cd /d "{folder}" && "{cli}" {window_flag} '
             f'--disable-workspace-trust "{folder}"{extra}'
         )
         _cmd(command)
-        _focus_after_startup(opened_file)
+        if schedule_focus:
+            _focus_after_startup(opened_file)
         return {
             "opened_with": "vscode",
             "folder": str(folder),

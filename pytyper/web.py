@@ -2,6 +2,7 @@
 
 import hmac
 import os
+import random
 import re
 import secrets
 import socket
@@ -15,7 +16,8 @@ from pathlib import Path
 
 from flask import Flask, Response, jsonify, redirect, request
 
-from . import clone, config, controller, settings, vscode, workspace
+from . import clone, config, controller, drunken, ergonomics, estimator, settings, textsafe, vscode, workspace
+from . import queue as queue_module
 
 app = Flask(__name__)
 app.config["MAX_CONTENT_LENGTH"] = workspace.MAX_TOTAL_BYTES
@@ -240,7 +242,54 @@ select:focus{border-color:var(--accent); box-shadow:0 0 0 3px rgba(109,140,255,.
 .input-wrap .unit{color:var(--muted); font-size:11.5px; min-width:38px; text-align:right; font-family:var(--mono)}
 .help{margin:6px 0 0; font-size:11px; color:var(--muted); line-height:1.4}
 .settings-actions{display:flex; justify-content:space-between; gap:10px; margin-top:14px; flex-wrap:wrap}
+.drunken-note, .ergo-note{grid-column:1/-1; border:1px solid var(--line-soft); background:#0f1420; border-radius:12px; padding:10px 12px}
+.drunken-note .drunken-actions, .ergo-note .drunken-actions{display:flex; align-items:center; gap:10px; margin-top:8px; flex-wrap:wrap}
+.drunken-note .drunken-preview{
+  margin:10px 0 0; max-height:200px; overflow:auto; background:#0b0f18; border:1px solid var(--line-soft);
+  border-radius:10px; padding:10px; font-family:var(--mono); font-size:12px; line-height:1.55;
+  color:#cfd6e8; white-space:pre; tab-size:4;
+}
+.ergo-table-wrap{margin-top:8px; max-height:240px; overflow:auto}
+.ergo-table{width:100%; border-collapse:collapse; font-size:12px}
+.ergo-table th,.ergo-table td{text-align:left; padding:5px 8px; border-bottom:1px solid var(--line-soft)}
+.ergo-table th{color:var(--muted); font-weight:500}
+.ergo-table code{font-family:var(--mono)}
+.muted.tiny{font-size:11px; color:var(--muted)}
 footer{margin-top:22px; color:#5f6980; font-size:11.5px; display:flex; justify-content:space-between; gap:12px; flex-wrap:wrap}
+.queue-card{margin-top:18px}
+.queue-summary{display:flex; gap:8px; flex-wrap:wrap; margin-bottom:12px}
+.queue-summary .chip strong{color:var(--text); font-weight:600}
+.queue-hint{margin:0 0 12px; color:var(--muted); font-size:12px}
+.queue-sessions{display:flex; flex-direction:column; gap:12px}
+.q-session{border:1px solid var(--line-soft); background:#0f1420; border-radius:14px; padding:12px; transition:border-color .15s, box-shadow .15s}
+.q-session.active{border-color:rgba(109,140,255,.5); box-shadow:0 0 0 2px rgba(109,140,255,.08)}
+.q-head{display:flex; align-items:center; gap:7px; flex-wrap:wrap}
+.q-name{flex:1 1 170px; min-width:130px; background:transparent; border:1px solid transparent; color:var(--text); font-size:14px; font-weight:600; padding:5px 7px; border-radius:8px; font-family:inherit; outline:none}
+.q-name:hover,.q-name:focus{border-color:var(--line); background:#0e1320}
+.q-est{font-family:var(--mono); font-size:11.5px; color:#9df5d3; white-space:nowrap}
+.q-range{display:inline-flex; align-items:center; gap:4px; color:var(--muted); font-size:11px; white-space:nowrap}
+.q-range input{width:64px; padding:5px 6px; font-size:12px}
+.q-range .dash{opacity:.55}
+.q-files{display:flex; flex-direction:column; gap:6px; margin-top:10px}
+.q-file{display:flex; align-items:center; gap:7px; padding:7px 8px; border:1px solid var(--line-soft); border-radius:10px; background:#0b0f18; flex-wrap:wrap}
+.q-file .q-path{flex:1 1 180px; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-family:var(--mono); font-size:12px}
+.q-file .q-file-est{font-family:var(--mono); font-size:11px; color:var(--muted); white-space:nowrap}
+.q-file .q-range input{width:58px}
+.icon-btn{border:0; background:transparent; color:var(--muted); cursor:pointer; font-size:13px; padding:2px 5px; border-radius:6px; font-family:inherit}
+.icon-btn:hover{background:#1c2333; color:var(--text)}
+.icon-btn:disabled{opacity:.35; cursor:not-allowed}
+.q-status{font-size:10px; text-transform:uppercase; letter-spacing:.5px; padding:2px 7px; border-radius:999px; border:1px solid var(--line); color:var(--muted); white-space:nowrap}
+.q-status.done{color:#9df5d3; border-color:rgba(67,214,165,.45); background:rgba(67,214,165,.08)}
+.q-status.typing{color:#b8c8ff; border-color:rgba(109,140,255,.45); background:rgba(109,140,255,.1)}
+.q-status.skipped,.q-status.error{color:#ffb3bb; border-color:rgba(255,107,122,.4); background:rgba(255,107,122,.08)}
+.q-status.paused{color:#ffd39a; border-color:rgba(255,180,84,.4)}
+.queue-card.locked .q-edit{opacity:.45; pointer-events:none}
+.queue-note{margin:10px 0 0; color:var(--muted); font-size:11.5px}
+.queue-line{font-size:12px; color:#b8c8ff; margin:0 0 10px; font-family:var(--mono); word-break:break-all}
+.row .pick{accent-color:var(--accent); margin:0 2px 0 0; cursor:pointer}
+.add-file{border:0; background:transparent; color:var(--muted); cursor:pointer; font-size:15px; line-height:1; padding:0 3px; border-radius:6px; font-family:inherit}
+.add-file:hover{color:var(--accent-2); background:rgba(67,214,165,.1)}
+.status-pill.file-pause,.status-pill.session-break{color:#ffd39a; border-color:rgba(255,180,84,.4); background:rgba(255,180,84,.09)}
 #toasts{position:fixed; right:20px; bottom:20px; display:flex; flex-direction:column; gap:9px; z-index:50; max-width:380px}
 .toast{
   background:#161d2c; border:1px solid var(--line); border-left:3px solid var(--accent); border-radius:11px;
@@ -338,9 +387,10 @@ footer{margin-top:22px; color:#5f6980; font-size:11.5px; display:flex; justify-c
 
     <section class="col">
       <div class="card">
-        <div class="card-head"><h2>Session</h2><span class="status-pill idle" id="status-pill">idle</span></div>
+        <div class="card-head"><h2>Current run</h2><span class="status-pill idle" id="status-pill">idle</span></div>
         <div id="empty-run" class="empty">Upload a file or folder, then pick a file to retype.</div>
         <div id="run-body" hidden>
+          <div class="queue-line" id="queue-line" hidden></div>
           <div class="file-summary">
             <div>
               <div class="file-name" id="sel-name">—</div>
@@ -355,7 +405,7 @@ footer{margin-top:22px; color:#5f6980; font-size:11.5px; display:flex; justify-c
             <button class="btn danger" id="btn-stop" disabled>Stop</button>
           </div>
           <div class="progress"><div id="bar"></div></div>
-          <div class="progress-meta"><span id="counts">0 / 0 blocks</span><span id="mistakes">0 typos</span><span id="corrections">0 fixes</span><span id="elapsed">0:00</span></div>
+          <div class="progress-meta"><span id="counts">0 / 0 blocks</span><span id="mistakes">0 typos</span><span id="corrections">0 fixes</span><span id="skipped">0 skipped</span><span id="eta">—</span><span id="elapsed">0:00</span></div>
           <p class="muted" id="run-message" style="margin:10px 0 0"></p>
           <details class="preview"><summary>Preview source</summary><pre id="preview"></pre></details>
         </div>
@@ -367,6 +417,7 @@ footer{margin-top:22px; color:#5f6980; font-size:11.5px; display:flex; justify-c
           <div class="seg">
             <button data-tab="basic" class="active">Basic</button>
             <button data-tab="advanced">Advanced</button>
+            <button data-tab="ergonomics">Ergonomics</button>
             <button data-tab="drunken">Drunken</button>
           </div>
         </div>
@@ -379,6 +430,23 @@ footer{margin-top:22px; color:#5f6980; font-size:11.5px; display:flex; justify-c
       </div>
     </section>
   </main>
+
+  <section class="card queue-card" id="queue-card">
+    <div class="card-head">
+      <h2>Queue</h2>
+      <div class="tools queue-file-toolbar">
+        <button class="btn mini" id="btn-add-session">+ Session</button>
+        <button class="btn mini" id="btn-add-selected">Add selected</button>
+        <button class="btn ghost mini" id="btn-reset-queue">Reset progress</button>
+        <button class="btn ghost mini" id="btn-clear-queue">Clear</button>
+        <button class="btn accent mini" id="btn-start-queue">Start queue</button>
+      </div>
+    </div>
+    <div class="queue-summary" id="queue-summary"></div>
+    <p class="queue-hint" id="queue-hint"></p>
+    <div class="queue-sessions" id="queue-sessions"></div>
+    <p class="muted" id="queue-message" style="margin:10px 0 0"></p>
+  </section>
 
   <footer>
     <span id="foot-mode">Local only · 127.0.0.1 · keys are injected with the Interception driver</span>
@@ -403,6 +471,9 @@ const S = {
   schema: [], settings: {}, presets: [], workspace: null, vscode: {installed:false},
   status: {}, selected: null, preview: null, target: null, tab: "basic",
   onlyRecommended: true, search: "", selectedEmpty: false, remote: null,
+  queue: { sessions: [] }, checked: new Set(), activeSession: null,
+  queueTimer: null, queueSaving: false, queueDirty: false, lastQueueFile: "",
+  lastQueueStatus: "",
 };
 
 const $ = (id) => document.getElementById(id);
@@ -437,6 +508,21 @@ function fmtSize(bytes) {
 function fmtClock(seconds) {
   seconds = Math.max(0, Math.floor(seconds));
   return Math.floor(seconds / 60) + ":" + String(seconds % 60).padStart(2, "0");
+}
+function fmtDuration(seconds) {
+  seconds = Math.max(0, Math.round(Number(seconds) || 0));
+  const hours = Math.floor(seconds / 3600);
+  const minutes = Math.floor((seconds % 3600) / 60);
+  const secs = seconds % 60;
+  if (hours) return hours + "h " + String(minutes).padStart(2, "0") + "m";
+  if (minutes) return minutes + "m " + String(secs).padStart(2, "0") + "s";
+  return secs + "s";
+}
+function fmtRange(lowMs, highMs) {
+  return fmtDuration((Number(lowMs) || 0) / 1000) + " – " + fmtDuration((Number(highMs) || 0) / 1000);
+}
+function fmtMinutes(ms) {
+  return Math.round((Number(ms) || 0) / 600) / 100;
 }
 
 function targetStorageKey() {
@@ -495,6 +581,7 @@ function applyWorkspace(ws) {
   S.selected = null;
   S.preview = null;
   S.selectedEmpty = false;
+  S.checked.clear();
   setTarget(null);
   $("ws-name").textContent = ws.name;
   $("empty-run").hidden = false;
@@ -510,6 +597,7 @@ function applyWorkspace(ws) {
   renderTree();
   const first = firstRecommended(ws.tree);
   if (first) selectFile(first);
+  loadQueue();
 }
 
 async function cloneFromGitHub() {
@@ -615,14 +703,27 @@ function filesLabel(node) {
   return count + (count === 1 ? " file" : " files");
 }
 
+function collectAllFiles(node, out) {
+  if (node.type === "file") { out.push(node); return out; }
+  for (const child of node.children || []) collectAllFiles(child, out);
+  return out;
+}
+
 function nodeElement(node, depth) {
   if (node.type === "dir") {
     const wrap = document.createElement("div");
     const row = document.createElement("div");
     row.className = "row";
     row.innerHTML = '<span class="chev">▾</span><span class="icon">📁</span>' +
-      '<span class="name"></span><span class="meta">' + filesLabel(node) + "</span>";
+      '<span class="name"></span><span class="meta">' + filesLabel(node) + "</span>" +
+      '<button class="add-file" type="button" title="Add this folder to the active queue session">＋</button>';
     row.querySelector(".name").textContent = node.name;
+    row.querySelector(".add-file").addEventListener("click", (event) => {
+      event.stopPropagation();
+      const recommended = collectRecommended(node, []);
+      const files = recommended.length ? recommended : collectAllFiles(node, []);
+      addFilesToActive(files.map(file => file.path));
+    });
     const kids = document.createElement("div");
     kids.className = "children";
     if (depth > 1) { kids.hidden = true; row.classList.add("collapsed"); }
@@ -636,8 +737,22 @@ function nodeElement(node, depth) {
   }
   const row = document.createElement("div");
   row.className = "row" + (S.selected === node.path ? " selected" : "");
-  row.innerHTML = '<span class="icon">' + (node.recommended ? "⭐" : "📄") + '</span>' +
-    '<span class="name"></span><span class="meta">' + esc(node.language) + " · " + fmtSize(node.size) + "</span>";
+  row.innerHTML = '<input type="checkbox" class="pick" title="Select for the queue">' +
+    '<span class="icon">' + (node.recommended ? "⭐" : "📄") + '</span>' +
+    '<span class="name"></span><span class="meta">' + esc(node.language) + " · " + fmtSize(node.size) + "</span>" +
+    '<button class="add-file" type="button" title="Add this file to the active queue session">＋</button>';
+  const box = row.querySelector(".pick");
+  box.checked = S.checked.has(node.path);
+  box.addEventListener("click", event => event.stopPropagation());
+  box.addEventListener("change", () => {
+    if (box.checked) S.checked.add(node.path);
+    else S.checked.delete(node.path);
+    updateQueueHint();
+  });
+  row.querySelector(".add-file").addEventListener("click", (event) => {
+    event.stopPropagation();
+    addFilesToActive([node.path]);
+  });
   row.querySelector(".name").textContent = node.name;
   row.title = node.path;
   row.addEventListener("click", () => selectFile(node.path));
@@ -671,6 +786,452 @@ function renderStats() {
   ].map(text => '<span class="chip">' + text + "</span>").join("");
 }
 
+/* ---------- queue ---------- */
+function uid(prefix) {
+  return prefix + Math.random().toString(16).slice(2, 10);
+}
+function queueFiles() {
+  return (S.queue.sessions || []).flatMap(session => session.files || []);
+}
+function queuePendingCount() {
+  return queueFiles().filter(file => file.status !== "done").length;
+}
+function ensureActiveSession() {
+  const sessions = S.queue.sessions || [];
+  if (!sessions.length) { S.activeSession = null; return null; }
+  let active = sessions.find(session => session.id === S.activeSession);
+  if (!active) {
+    active = sessions[0];
+    S.activeSession = active.id;
+  }
+  return active;
+}
+function updateQueueHint() {
+  const hint = $("queue-hint");
+  if (!hint) return;
+  const active = (S.queue.sessions || []).find(session => session.id === S.activeSession);
+  if (!S.queue.sessions.length) {
+    hint.textContent = "Create a session, then add files with the + buttons in the tree or with Add selected.";
+    return;
+  }
+  hint.textContent = "Active session: " + (active ? active.name : "—") +
+    (S.checked.size ? " · " + S.checked.size + " file(s) ticked in the tree" :
+      " · tick files in the tree, then Add selected") +
+    " · pauses/breaks pick a random value in each range.";
+}
+function queueEstimateText(entry, kind) {
+  const estimate = entry && entry.estimate;
+  if (!estimate) return "—";
+  if (estimate.error) return "⚠ " + estimate.error;
+  if (kind === "session") return "~" + fmtDuration(estimate.total_seconds);
+  let text = "~" + fmtDuration(estimate.typing_seconds);
+  if (kind === "file") {
+    if (estimate.pause_seconds) text += " + " + fmtDuration(estimate.pause_seconds) + " pause";
+    if (estimate.break_seconds) text += " + " + fmtDuration(estimate.break_seconds) + " break";
+    if (estimate.skipped) text += " · " + estimate.skipped + " skipped";
+    if (entry.actual_ms) text += " · took " + fmtDuration(entry.actual_ms / 1000);
+  }
+  return text;
+}
+function queueSummaryHtml() {
+  const estimate = S.queue.estimate || {};
+  const files = S.queue.file_count !== undefined ? S.queue.file_count : queueFiles().length;
+  const pending = S.queue.pending_count !== undefined ? S.queue.pending_count : queuePendingCount();
+  const chips = [
+    "<strong>" + files + "</strong> file" + (files === 1 ? "" : "s"),
+    "<strong>" + pending + "</strong> pending",
+    "typing <strong>~" + fmtDuration(estimate.typing_seconds) + "</strong>",
+  ];
+  if (estimate.pause_seconds) chips.push("file pauses <strong>" + fmtDuration(estimate.pause_seconds) + "</strong>");
+  if (estimate.break_seconds) chips.push("breaks <strong>" + fmtDuration(estimate.break_seconds) + "</strong>");
+  chips.push("total <strong>~" + fmtDuration(estimate.total_seconds) + "</strong>");
+  if (estimate.skipped) chips.push("<strong>" + estimate.skipped + "</strong> character(s) will be skipped");
+  return chips.map(text => '<span class="chip">' + text + "</span>").join("");
+}
+function updateQueueEstimates() {
+  const summary = $("queue-summary");
+  if (summary) summary.innerHTML = queueSummaryHtml();
+  document.querySelectorAll("[data-session-est]").forEach(node => {
+    const session = (S.queue.sessions || []).find(item => item.id === node.dataset.sessionEst);
+    node.textContent = session ? queueEstimateText(session, "session") : "—";
+  });
+  document.querySelectorAll("[data-file-est]").forEach(node => {
+    const entry = queueFiles().find(item => item.id === node.dataset.fileEst);
+    node.textContent = entry ? queueEstimateText(entry, "file") : "—";
+  });
+  document.querySelectorAll("[data-file-status]").forEach(node => {
+    const entry = queueFiles().find(item => item.id === node.dataset.fileStatus);
+    const status = entry && entry.status ? entry.status : "pending";
+    node.textContent = status;
+    node.className = "q-status " + status;
+  });
+  updateQueueHint();
+  updateButtons();
+}
+function setQueueLocked(running) {
+  const card = $("queue-card");
+  if (card) card.classList.toggle("locked", !!running);
+  ["btn-add-session", "btn-add-selected", "btn-reset-queue", "btn-clear-queue"]
+    .forEach(id => { const node = $(id); if (node) node.disabled = !!running; });
+}
+function numberInput(value, step, onChange, locked, extraClass) {
+  const input = document.createElement("input");
+  input.type = "number";
+  input.min = "0";
+  input.step = String(step);
+  input.value = String(value);
+  input.className = (extraClass || "") + " q-edit";
+  input.disabled = !!locked;
+  input.addEventListener("input", () => onChange(input.value));
+  return input;
+}
+function rangeEditor(label, low, high, unit, onChange, locked) {
+  const wrap = document.createElement("span");
+  wrap.className = "q-range q-edit";
+  wrap.append(document.createTextNode(label + " (" + (unit === "min" ? "min" : "sec") + ") "));
+  const scale = unit === "min" ? 60000 : 1000;
+  const step = unit === "min" ? 0.5 : 5;
+  const lowInput = numberInput(Math.round((Number(low) || 0) / scale * 100) / 100,
+    step, value => onChange(value, null), locked);
+  const highInput = numberInput(Math.round((Number(high) || 0) / scale * 100) / 100,
+    step, value => onChange(null, value), locked);
+  const dash = document.createElement("span");
+  dash.className = "dash";
+  dash.textContent = "–";
+  wrap.append(lowInput, dash, highInput);
+  wrap.title = "Random range for this " + (unit === "min" ? "break (minutes)" : "pause (seconds)");
+  return wrap;
+}
+function iconButton(text, title, onClick, disabled) {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "icon-btn q-edit";
+  button.textContent = text;
+  button.title = title;
+  button.disabled = !!disabled;
+  button.addEventListener("click", event => { event.stopPropagation(); onClick(); });
+  return button;
+}
+function renderQueueSession(session, index, locked) {
+  const card = document.createElement("div");
+  card.className = "q-session" + (session.id === S.activeSession ? " active" : "");
+  card.dataset.sessionId = session.id;
+  card.addEventListener("click", (event) => {
+    if (event.target.closest("input,button,select,textarea")) return;
+    if (S.activeSession !== session.id) { S.activeSession = session.id; renderQueue(); }
+  });
+
+  const head = document.createElement("div");
+  head.className = "q-head";
+  head.append(
+    iconButton("↑", "Move session up", () => moveSession(session.id, -1), locked || index === 0),
+    iconButton("↓", "Move session down", () => moveSession(session.id, 1),
+      locked || index === (S.queue.sessions || []).length - 1),
+  );
+
+  const name = document.createElement("input");
+  name.className = "q-name q-edit";
+  name.value = session.name || "";
+  name.disabled = !!locked;
+  name.addEventListener("input", () => { session.name = name.value; scheduleQueueSave(); updateQueueHint(); });
+  head.append(name);
+
+  head.append(rangeEditor("break", session.break_min_ms, session.break_max_ms, "min",
+    (low, high) => {
+      if (low !== null) session.break_min_ms = Math.round(Number(low) * 60000);
+      if (high !== null) session.break_max_ms = Math.round(Number(high) * 60000);
+      scheduleQueueSave();
+    }, locked));
+
+  const estimate = document.createElement("span");
+  estimate.className = "q-est";
+  estimate.dataset.sessionEst = session.id;
+  estimate.textContent = queueEstimateText(session, "session");
+  head.append(estimate);
+
+  head.append(
+    iconButton("＋", "Add the ticked files to this session", () => {
+      S.activeSession = session.id;
+      addFilesToActive([...S.checked]);
+    }, locked),
+    iconButton("🗑", "Remove session", () => removeSession(session.id), locked),
+  );
+  card.append(head);
+
+  const files = document.createElement("div");
+  files.className = "q-files";
+  if (!(session.files || []).length) {
+    const empty = document.createElement("div");
+    empty.className = "muted tiny";
+    empty.textContent = "No files yet — add them from the tree.";
+    files.append(empty);
+  }
+  (session.files || []).forEach((entry, fileIndex) => {
+    const row = document.createElement("div");
+    row.className = "q-file";
+
+    const status = document.createElement("span");
+    status.className = "q-status " + (entry.status || "pending");
+    status.dataset.fileStatus = entry.id;
+    status.textContent = entry.status || "pending";
+
+    const path = document.createElement("span");
+    path.className = "q-path";
+    path.textContent = entry.path;
+    path.title = entry.path;
+
+    const fileEstimate = document.createElement("span");
+    fileEstimate.className = "q-file-est";
+    fileEstimate.dataset.fileEst = entry.id;
+    fileEstimate.textContent = queueEstimateText(entry, "file");
+
+    row.append(
+      status, path,
+      rangeEditor("pause", entry.pause_min_ms, entry.pause_max_ms, "sec",
+        (low, high) => {
+          if (low !== null) entry.pause_min_ms = Math.round(Number(low) * 1000);
+          if (high !== null) entry.pause_max_ms = Math.round(Number(high) * 1000);
+          scheduleQueueSave();
+        }, locked),
+      fileEstimate,
+      iconButton("↑", "Move file up", () => moveFile(session.id, entry.id, -1),
+        locked || fileIndex === 0),
+      iconButton("↓", "Move file down", () => moveFile(session.id, entry.id, 1),
+        locked || fileIndex === (session.files || []).length - 1),
+      iconButton("✕", "Remove file", () => removeFile(session.id, entry.id), locked),
+    );
+    files.append(row);
+  });
+  card.append(files);
+  return card;
+}
+function renderQueue() {
+  ensureActiveSession();
+  const container = $("queue-sessions");
+  if (!container) return;
+  container.innerHTML = "";
+  const sessions = S.queue.sessions || [];
+  const locked = !!S.status.running;
+  if (!sessions.length) {
+    container.innerHTML = '<div class="empty">No sessions yet. Press <strong>+ Session</strong> to start a queue.</div>';
+  } else {
+    sessions.forEach((session, index) => container.append(renderQueueSession(session, index, locked)));
+  }
+  updateQueueEstimates();
+  setQueueLocked(locked);
+}
+function applyQueueData(queue, render) {
+  if (queue) S.queue = queue;
+  if (!S.queue.sessions) S.queue.sessions = [];
+  ensureActiveSession();
+  if (render) renderQueue();
+  else updateQueueEstimates();
+}
+function mergeQueueEstimates(current, incoming) {
+  if (!incoming) return current;
+  const sessions = new Map((incoming.sessions || []).map(session => [session.id, session]));
+  current.sessions = (current.sessions || []).map(session => {
+    const fresh = sessions.get(session.id);
+    if (!fresh) return session;
+    session.estimate = fresh.estimate;
+    session.pending_count = fresh.pending_count;
+    session.done_count = fresh.done_count;
+    const files = new Map((fresh.files || []).map(entry => [entry.id, entry]));
+    session.files = (session.files || []).map(entry => {
+      const other = files.get(entry.id);
+      if (!other) return entry;
+      entry.estimate = other.estimate;
+      entry.status = other.status;
+      entry.progress = other.progress;
+      entry.actual_ms = other.actual_ms;
+      entry.skipped = other.skipped;
+      return entry;
+    });
+    return session;
+  });
+  current.estimate = incoming.estimate;
+  current.file_count = incoming.file_count;
+  current.pending_count = incoming.pending_count;
+  return current;
+}
+async function loadQueue() {
+  if (!S.workspace) { applyQueueData({ sessions: [] }, true); return; }
+  try {
+    const data = await api("/api/queue");
+    applyQueueData(data.queue, true);
+  } catch { /* server may be restarting */ }
+}
+function scheduleQueueSave() {
+  S.queueDirty = true;
+  clearTimeout(S.queueTimer);
+  S.queueTimer = setTimeout(() => { saveQueueNow(); }, 500);
+}
+async function saveQueueNow() {
+  if (!S.workspace) return null;
+  if (S.queueSaving) return null;
+  S.queueSaving = true;
+  S.queueDirty = false;
+  try {
+    const data = await api("/api/queue", S.queue);
+    if (!S.queueDirty) {
+      mergeQueueEstimates(S.queue, data.queue);
+      updateQueueEstimates();
+    }
+    $("queue-message").textContent = "";
+    return data.queue;
+  } catch (error) {
+    S.queueDirty = true;
+    $("queue-message").textContent = error.message;
+    throw error;
+  } finally {
+    S.queueSaving = false;
+    if (S.queueDirty) scheduleQueueSave();
+  }
+}
+async function flushQueueSave() {
+  clearTimeout(S.queueTimer);
+  while (S.queueSaving) await new Promise(resolve => setTimeout(resolve, 60));
+  await saveQueueNow();
+  while (S.queueSaving) await new Promise(resolve => setTimeout(resolve, 60));
+}
+function addSession(name, quiet) {
+  if (!S.workspace) return toast("Upload a workspace first.", "error");
+  if (S.status.running) return;
+  if (!S.queue.sessions) S.queue.sessions = [];
+  const session = {
+    id: uid("s"),
+    name: name || ("Session " + (S.queue.sessions.length + 1)),
+    break_min_ms: 240000,
+    break_max_ms: 420000,
+    files: [],
+  };
+  S.queue.sessions.push(session);
+  S.activeSession = session.id;
+  renderQueue();
+  scheduleQueueSave();
+  if (!quiet) toast("Added " + session.name, "ok");
+}
+function addFilesToActive(paths) {
+  if (!S.workspace) return toast("Upload a workspace first.", "error");
+  if (S.status.running) return;
+  const list = [...new Set((paths || []).filter(Boolean))];
+  if (!list.length) return toast("Tick files in the tree first.", "error");
+  let session = ensureActiveSession();
+  if (!session) {
+    addSession("", true);
+    session = ensureActiveSession();
+  }
+  if (!session) return;
+  const existing = new Set(queueFiles().map(file => file.path));
+  let added = 0;
+  let duplicates = 0;
+  for (const path of list) {
+    if (existing.has(path)) { duplicates += 1; continue; }
+    existing.add(path);
+    added += 1;
+    session.files.push({
+      id: uid("f"),
+      path,
+      pause_min_ms: 15000,
+      pause_max_ms: 45000,
+      status: "pending",
+      progress: { hash: "", index: 0, units: 0 },
+      actual_ms: 0,
+      skipped: 0,
+    });
+  }
+  S.checked.clear();
+  document.querySelectorAll("#tree .pick").forEach(box => { box.checked = false; });
+  renderQueue();
+  scheduleQueueSave();
+  if (added) toast("Added " + added + " file(s) to " + session.name, "ok");
+  if (duplicates) toast(duplicates + " file(s) were already in the queue", "error");
+}
+function removeSession(sessionId) {
+  if (S.status.running) return;
+  const session = (S.queue.sessions || []).find(item => item.id === sessionId);
+  if (!session) return;
+  if (session.files && session.files.length && !confirm("Remove " + session.name + " and its " + session.files.length + " file(s)?")) return;
+  S.queue.sessions = S.queue.sessions.filter(item => item.id !== sessionId);
+  ensureActiveSession();
+  renderQueue();
+  scheduleQueueSave();
+}
+function moveSession(sessionId, delta) {
+  if (S.status.running) return;
+  const sessions = S.queue.sessions || [];
+  const index = sessions.findIndex(item => item.id === sessionId);
+  const target = index + delta;
+  if (index < 0 || target < 0 || target >= sessions.length) return;
+  [sessions[index], sessions[target]] = [sessions[target], sessions[index]];
+  renderQueue();
+  scheduleQueueSave();
+}
+function removeFile(sessionId, fileId) {
+  if (S.status.running) return;
+  const session = (S.queue.sessions || []).find(item => item.id === sessionId);
+  if (!session) return;
+  session.files = (session.files || []).filter(entry => entry.id !== fileId);
+  renderQueue();
+  scheduleQueueSave();
+}
+function moveFile(sessionId, fileId, delta) {
+  if (S.status.running) return;
+  const session = (S.queue.sessions || []).find(item => item.id === sessionId);
+  if (!session) return;
+  const files = session.files || [];
+  const index = files.findIndex(entry => entry.id === fileId);
+  const target = index + delta;
+  if (index < 0 || target < 0 || target >= files.length) return;
+  [files[index], files[target]] = [files[target], files[index]];
+  renderQueue();
+  scheduleQueueSave();
+}
+async function resetQueueProgress() {
+  if (S.status.running) return;
+  if (!S.queue.sessions || !S.queue.sessions.length) return;
+  if (!confirm("Reset progress and type every queued file from the start again?")) return;
+  try {
+    const data = await api("/api/queue/reset", {});
+    applyQueueData(data.queue, true);
+    toast("Queue progress reset", "ok");
+  } catch (error) { toast(error.message, "error"); }
+}
+async function clearQueue() {
+  if (S.status.running) return;
+  if (!S.queue.sessions || !S.queue.sessions.length) return;
+  if (!confirm("Remove every session and file from the queue?")) return;
+  try {
+    const data = await api("/api/queue/clear", {});
+    applyQueueData(data.queue, true);
+    toast("Queue cleared", "ok");
+  } catch (error) { toast(error.message, "error"); }
+}
+async function startQueue() {
+  if (!S.workspace) return toast("Upload a workspace first.", "error");
+  if (!queuePendingCount()) return toast("Add files to the queue first.", "error");
+  $("btn-start-queue").disabled = true;
+  try {
+    await flushQueueSave();
+    const data = await api("/api/queue/start", { focus_vscode: true });
+    S.status = Object.assign({}, S.status, {
+      running: true, mode: "queue", phase: "starting", percent: 0,
+      queue_file_name: "", queue_file_status: "",
+      message: "Preparing the queue",
+    });
+    updateStatus(S.status);
+    S.lastQueueFile = "";
+    S.lastQueueStatus = "";
+    toast("Queue started — VS Code will be focused file by file", "ok");
+    refreshStatus();
+    loadQueue();
+  } catch (error) {
+    toast(error.message, "error");
+  } finally {
+    updateButtons();
+  }
+}
+
 /* ---------- selection ---------- */
 async function selectFile(path) {
   const changed = S.selected !== path;
@@ -683,9 +1244,15 @@ async function selectFile(path) {
     S.selectedEmpty = data.file.size === 0;
     $("empty-run").hidden = true;
     $("run-body").hidden = false;
+    const sanitize = data.file.sanitize || {};
+    const unsupported = (sanitize.skipped || 0) + (sanitize.normalized || 0);
     $("sel-name").textContent = data.file.name;
     $("sel-meta").textContent = data.file.language + " · " + data.file.lines + " lines · " +
-      fmtSize(data.file.size) + (S.selectedEmpty ? " · empty file" : "");
+      fmtSize(data.file.size) + (S.selectedEmpty ? " · empty file" : "") +
+      (unsupported ? " · " + unsupported + " unsupported char(s) will be skipped/normalized" : "");
+    $("sel-meta").title = unsupported
+      ? "The driver cannot press every character in this file; typographic characters are normalized and the rest are skipped."
+      : "";
     $("preview").textContent = data.file.content.length > 60000
       ? data.file.content.slice(0, 60000) + "\n… preview truncated …"
       : data.file.content;
@@ -736,7 +1303,8 @@ async function startTyping() {
     });
     if (data.target_rel) setTarget(data.target_rel);
     S.status = Object.assign({}, S.status, {
-      running: true, phase: "starting", percent: 0,
+      running: true, phase: "starting", percent: 0, mode: "single",
+      queue_file_name: "", queue_file_status: "",
       message: "Preparing the VS Code window…",
     });
     updateStatus(S.status);
@@ -845,7 +1413,7 @@ function renderSettings() {
         '<p class="help">' + esc(entry.help) + "</p>";
       const select = field.querySelector("select");
       select.value = String(S.settings[entry.key] || entry.recommended);
-      select.addEventListener("change", () => { S.settings[entry.key] = select.value; });
+      select.addEventListener("change", () => { S.settings[entry.key] = select.value; updateDrunkenHint(); });
     } else if (entry.kind === "bool") {
       const on = S.settings[entry.key] !== false && S.settings[entry.key] !== "false";
       field.innerHTML =
@@ -859,6 +1427,7 @@ function renderSettings() {
       box.addEventListener("change", () => {
         S.settings[entry.key] = box.checked;
         label.textContent = box.checked ? "enabled" : "disabled";
+        updateDrunkenHint();
       });
     } else {
       const rec = displayValue(entry, entry.recommended);
@@ -873,10 +1442,121 @@ function renderSettings() {
       input.value = unitValue(entry);
       input.addEventListener("input", () => {
         S.settings[entry.key] = Math.round(Number(input.value) * (entry.scale || 1));
+        updateDrunkenHint();
       });
     }
     form.appendChild(field);
   }
+  if (S.tab === "drunken") {
+    const panel = document.createElement("div");
+    panel.className = "drunken-note";
+    panel.innerHTML =
+      '<div class="field-top"><span>Effective typo rate</span><span class="rec" id="drunken-rate">—</span></div>' +
+      '<p class="help" id="drunken-rate-help"></p>' +
+      '<div class="drunken-actions">' +
+        '<button class="btn" id="btn-typo-preview" type="button">Preview typos</button>' +
+        '<span class="muted tiny">Preview uses the saved settings</span>' +
+      '</div>' +
+      '<pre class="drunken-preview" id="drunken-preview" hidden></pre>';
+    form.appendChild(panel);
+    $("btn-typo-preview").addEventListener("click", previewTypos);
+    updateDrunkenHint();
+  }
+  if (S.tab === "ergonomics") {
+    const panel = document.createElement("div");
+    panel.className = "ergo-note";
+    panel.innerHTML =
+      '<div class="field-top"><span>Physical layout</span><span class="rec" id="ergo-layout">—</span></div>' +
+      '<p class="help" id="ergo-layout-help"></p>' +
+      '<p class="help">Estimated pause before each key, including reach, same-finger effort, ' +
+        'number row, Shift and repeats.</p>' +
+      '<div class="drunken-actions">' +
+        '<button class="btn" id="btn-ergo-preview" type="button">Refresh timing</button>' +
+        '<span class="muted tiny">Uses the saved settings</span>' +
+      '</div>' +
+      '<div class="ergo-table-wrap"><table class="ergo-table" id="ergo-table"></table></div>';
+    form.appendChild(panel);
+    $("btn-ergo-preview").addEventListener("click", loadErgonomicsPreview);
+    loadErgonomicsPreview();
+  }
+}
+
+const DRUNKEN_LEVELS = { low: 0.02, medium: 0.05, high: 0.10, extreme: 0.18 };
+const DRUNKEN_CAP = 0.30;
+
+function drunkenChance(length) {
+  const base = DRUNKEN_LEVELS[String(S.settings.DRUNKEN_LEVEL || "medium").toLowerCase()] ?? 0.05;
+  const minimum = Math.max(1, Number(S.settings.DRUNKEN_LONG_WORD_MIN) || 6);
+  const boost = Math.max(0, Number(S.settings.DRUNKEN_LONG_WORD_BOOST_PERCENT) || 0) / 100;
+  let factor;
+  if (length < minimum) factor = 0.35 + 0.65 * (length / minimum);
+  else factor = 1 + boost * ((length - minimum + 1) / minimum);
+  return Math.min(DRUNKEN_CAP, base * factor);
+}
+
+function updateDrunkenHint() {
+  const rate = $("drunken-rate");
+  if (!rate) return;
+  const help = $("drunken-rate-help");
+  const enabled = S.settings.DRUNKEN_ENABLED !== false && S.settings.DRUNKEN_ENABLED !== "false";
+  const fmt = value => (value * 100).toFixed(1) + "%";
+  if (!enabled) {
+    rate.textContent = "off";
+    help.textContent = "Drunken typing is disabled; every word is typed correctly.";
+    return;
+  }
+  const minimum = Math.max(1, Number(S.settings.DRUNKEN_LONG_WORD_MIN) || 6);
+  rate.textContent = fmt(drunkenChance(4)) + " · " + fmt(drunkenChance(minimum)) +
+    " · " + fmt(drunkenChance(minimum * 2));
+  help.textContent = "Estimated chance for 4-letter, " + minimum + "-letter and " +
+    (minimum * 2) + "-letter words (never above " + fmt(DRUNKEN_CAP) +
+    "). A small random drift while typing makes typos cluster a little.";
+}
+
+async function previewTypos() {
+  const pre = $("drunken-preview");
+  try {
+    const data = await api("/api/drunken/preview", {});
+    if (!data.examples || !data.examples.length) {
+      pre.textContent = "No mistakes could be generated for the sample words.";
+    } else {
+      pre.textContent = data.examples.map(example =>
+        example.word + "  →  " + example.text + "   (" + example.kind + ")").join("\n");
+    }
+    pre.hidden = false;
+  } catch (error) {
+    toast(error.message, "error");
+  }
+}
+
+async function loadErgonomicsPreview() {
+  const layoutEl = $("ergo-layout");
+  if (!layoutEl) return;
+  try {
+    const data = await api("/api/ergonomics/preview", {});
+    const layout = data.layout || {};
+    const detected = layout.detected ? layout.detected.toUpperCase() : "";
+    const configured = (layout.configured || "dvorak").toUpperCase();
+    const effective = (layout.effective || configured).toUpperCase();
+    let source;
+    if (!layout.auto) source = "Auto-detect off · using " + configured;
+    else if (detected && layout.effective === layout.detected) source = "Detected " + detected;
+    else if (detected) source = "Detected " + detected + " · using " + effective + " (configured)";
+    else source = "Not detected · using " + effective + " (configured)";
+    layoutEl.textContent = effective;
+    $("ergo-layout-help").textContent =
+      source + ". The Keyboard layout in the Drunken tab is the fallback.";
+
+    const table = $("ergo-table");
+    if (!data.enabled) {
+      table.innerHTML = '<tr><td colspan="2" class="help">Ergonomic timing is disabled.</td></tr>';
+      return;
+    }
+    table.innerHTML = "<tr><th>Keys</th><th>Delay</th></tr>" +
+      (data.pairs || []).map(row =>
+        "<tr><td><code>" + esc(row.label) + "</code></td><td>" +
+        (row.ms === null || row.ms === undefined ? "—" : row.ms + " ms") + "</td></tr>").join("");
+  } catch (error) { /* server may be restarting */ }
 }
 
 async function saveSettings() {
@@ -906,33 +1586,90 @@ async function applyPreset(name) {
 function updateStatus(status) {
   S.status = status;
   const pill = $("status-pill");
-  pill.textContent = status.phase || (status.running ? "running" : "idle");
-  pill.className = "status-pill " + (status.phase || "idle");
+  const phase = status.phase || (status.running ? "running" : "idle");
+  pill.textContent = phase.replace("-", " ");
+  pill.className = "status-pill " + phase;
+
+  if (status.mode === "queue" &&
+      (status.running || status.queue_file_name || status.started_at)) {
+    $("empty-run").hidden = true;
+    $("run-body").hidden = false;
+  }
+
+  const queueLine = $("queue-line");
+  if (status.mode === "queue" && (status.queue_file_name || status.queue_session_index)) {
+    const parts = [];
+    if (status.queue_session_total) {
+      parts.push("Session " + status.queue_session_index + "/" + status.queue_session_total +
+        (status.queue_session_name ? " · " + status.queue_session_name : ""));
+    }
+    if (status.queue_file_total) {
+      parts.push("File " + status.queue_file_index + "/" + status.queue_file_total);
+    }
+    if (status.queue_file_name) parts.push(status.queue_file_name);
+    queueLine.textContent = parts.join(" · ");
+    queueLine.hidden = false;
+  } else {
+    queueLine.hidden = true;
+  }
+
   $("bar").style.width = (status.percent || 0) + "%";
   $("counts").textContent = (status.current || 0) + " / " + (status.total || 0) + " blocks";
   const typos = status.mistakes || 0;
-  $("mistakes").textContent = typos + (typos === 1 ? " typo" : " typos");
-  $("mistakes").title = status.last_mistake || "Words finished wrongly and then corrected";
+  const words = status.words || 0;
+  const typoRate = words > 0 ? (typos * 100 / words) : 0;
+  $("mistakes").textContent = typos + (typos === 1 ? " typo" : " typos") +
+    (words > 0 ? " · " + typoRate.toFixed(1) + "%" : "");
+  $("mistakes").title = (status.last_mistake || "Words finished wrongly and then corrected") +
+    (words > 0 ? "\n" + typos + " typos in " + words + " words" : "");
   const fixes = status.corrections || 0;
   $("corrections").textContent = fixes + (fixes === 1 ? " fix" : " fixes");
   $("corrections").title = status.last_correction || "Lines retyped after auto-complete interference";
+
+  const skipped = status.skipped || 0;
+  $("skipped").textContent = skipped + " skipped";
+  $("skipped").title = status.last_skip
+    ? "Last unsupported character: " + JSON.stringify(status.last_skip)
+    : "Characters the Interception driver cannot press are skipped instead of stopping the run";
+
+  const eta = $("eta");
+  if (status.mode === "queue") {
+    if (status.running) {
+      eta.textContent = "~" + fmtDuration(status.queue_eta_seconds || 0) + " left";
+    } else if (status.phase === "done") {
+      eta.textContent = "~" + fmtDuration(status.queue_estimate_seconds || 0) + " estimated";
+    } else {
+      eta.textContent = "—";
+    }
+    eta.title = "Estimated wall time including file pauses and session breaks";
+  } else {
+    eta.textContent = "—";
+    eta.title = "";
+  }
+
   $("run-message").textContent = status.message || "";
   if (status.phase === "paused") {
     $("btn-pause").textContent = "Resume";
   } else {
     $("btn-pause").textContent = "Pause";
   }
+  setQueueLocked(!!status.running);
   updateButtons();
 }
 
 function updateButtons() {
   const running = !!S.status.running;
   const paused = !!S.status.paused;
+  const pending = queuePendingCount();
   $("btn-start").disabled = running || !S.selected || S.selectedEmpty;
   $("btn-pause").disabled = !running;
   $("btn-stop").disabled = !running;
   $("btn-open").disabled = !S.selected;
   $("btn-pause").textContent = paused ? "Resume" : "Pause";
+  const startQueueButton = $("btn-start-queue");
+  if (startQueueButton) {
+    startQueueButton.disabled = running || !S.workspace || !pending;
+  }
 }
 
 async function refreshStatus() {
@@ -940,8 +1677,19 @@ async function refreshStatus() {
     const status = await api("/api/status");
     const finished = status.phase === "done" || status.phase === "stopped";
     const wasFinished = S.status.phase === "done" || S.status.phase === "stopped";
+    const queueFile = status.queue_file_name || "";
+    const queueStatus = status.queue_file_status || "";
+    const queueChanged = status.mode === "queue" &&
+      (queueFile !== S.lastQueueFile || queueStatus !== S.lastQueueStatus);
+    S.lastQueueFile = queueFile;
+    S.lastQueueStatus = queueStatus;
     updateStatus(status);
-    if (finished && !wasFinished) refreshWorkspace();
+    if (finished && !wasFinished) {
+      refreshWorkspace();
+      if (status.mode === "queue") loadQueue();
+    } else if (queueChanged) {
+      loadQueue();
+    }
   } catch { /* server restarting */ }
 }
 
@@ -962,6 +1710,7 @@ async function refreshWorkspace() {
     renderStats();
     updatePills(data.driver);
     renderRemote(data.remote);
+    if (data.queue) applyQueueData(data.queue, true);
   } catch { /* ignore */ }
 }
 
@@ -1057,6 +1806,7 @@ async function init() {
     S.workspace = data.workspace;
     S.vscode = data.vscode;
     S.remote = data.remote;
+    S.queue = data.queue || { sessions: [] };
     $("config-path").textContent = data.config_path ? "Settings: " + data.config_path : "";
     updatePills(data.driver);
     renderRemote(data.remote);
@@ -1068,6 +1818,7 @@ async function init() {
       renderStats();
       renderTree();
     }
+    renderQueue();
     updateStatus(data.status);
     pollRemoteDiagnosis();
   } catch (error) {
@@ -1120,6 +1871,11 @@ $("btn-pause").addEventListener("click", () => control(S.status.paused ? "resume
 $("btn-stop").addEventListener("click", () => control("stop"));
 $("btn-new-file").addEventListener("click", () => createEntry("file"));
 $("btn-new-folder").addEventListener("click", () => createEntry("folder"));
+$("btn-add-session").addEventListener("click", () => addSession());
+$("btn-add-selected").addEventListener("click", () => addFilesToActive([...S.checked]));
+$("btn-start-queue").addEventListener("click", startQueue);
+$("btn-reset-queue").addEventListener("click", resetQueueProgress);
+$("btn-clear-queue").addEventListener("click", clearQueue);
 $("btn-save-settings").addEventListener("click", saveSettings);
 $("btn-recommended").addEventListener("click", () => applyPreset("natural"));
 
@@ -1161,6 +1917,61 @@ def _rel(path, ws):
         return Path(path).resolve().relative_to(ws.root.resolve()).as_posix()
     except (ValueError, OSError):
         return ""
+
+
+def _queue_store(ws):
+    return queue_module.QueueStore(ws.root / queue_module.QUEUE_FILENAME)
+
+
+def _queue_verify():
+    return bool(getattr(config.cfg, "VERIFY_TYPED_LINES", True)) and vscode.status()["installed"]
+
+
+def _empty_queue():
+    data = queue_module.empty_queue()
+    data["file_count"] = 0
+    data["pending_count"] = 0
+    data["estimate"] = {"typing_seconds": 0.0, "pause_seconds": 0.0,
+                        "break_seconds": 0.0, "total_seconds": 0.0,
+                        "skipped": 0, "normalized": 0}
+    return data
+
+
+def _queue_payload(data):
+    data = data if isinstance(data, dict) else {}
+    payload = data.get("queue", data)
+    return payload if isinstance(payload, dict) else {}
+
+
+def _validate_queue(ws, payload) -> str:
+    if not isinstance(payload, dict):
+        return "Invalid queue payload."
+    for session in payload.get("sessions") or []:
+        if not isinstance(session, dict):
+            return "Invalid session entry."
+        for entry in session.get("files") or []:
+            if not isinstance(entry, dict):
+                return "Invalid file entry."
+            relative = str(entry.get("path") or "")
+            if not relative:
+                continue
+            try:
+                ws.resolve(relative, must_exist=False)
+            except (ValueError, OSError):
+                return f"Queue path is outside the workspace: {relative}"
+    return ""
+
+
+def _queue_estimate(ws, payload=None, save=False):
+    store = _queue_store(ws)
+    store.load()
+    if save:
+        data = store.save(payload or {})
+    elif payload is not None:
+        data = queue_module.normalize(payload)
+    else:
+        data = store.snapshot()
+    return estimator.estimate_queue(data, ws.root, verify=_queue_verify())
 
 
 def _driver_info():
@@ -1493,6 +2304,8 @@ def api_state():
         "config_path": config.loaded_path,
         "driver": _driver_info(),
         "remote": remote_info(),
+        "keyboard": ergonomics.layout_report(),
+        "queue": _queue_estimate(ws) if ws else _empty_queue(),
     })
 
 
@@ -1534,7 +2347,11 @@ def api_file():
         return jsonify({"ok": False, "error": "Upload a source file first."}), 400
     relative = request.args.get("path", "")
     try:
-        return jsonify({"ok": True, "file": ws.read(relative)})
+        file = ws.read(relative)
+        file["sanitize"] = textsafe.sanitize(
+            file["content"],
+            normalize=bool(getattr(config.cfg, "NORMALIZE_UNICODE", True))).report()
+        return jsonify({"ok": True, "file": file})
     except FileNotFoundError:
         return jsonify({"ok": False, "error": "File not found."}), 404
     except ValueError as exc:
@@ -1581,6 +2398,83 @@ def api_vscode_open():
     info["vscode"] = vscode.status()
     info["ok"] = True
     return jsonify(info)
+
+
+@app.route("/api/queue")
+def api_queue_get():
+    ws = _workspace()
+    if ws is None:
+        return jsonify({"ok": True, "queue": _empty_queue()})
+    return jsonify({"ok": True, "queue": _queue_estimate(ws)})
+
+
+@app.route("/api/queue", methods=["POST"])
+def api_queue_save():
+    ws = _workspace()
+    if ws is None:
+        return jsonify({"ok": False, "error": "Upload a workspace first."}), 400
+    payload = _queue_payload(request.get_json(force=True) or {})
+    error = _validate_queue(ws, payload)
+    if error:
+        return jsonify({"ok": False, "error": error}), 400
+    return jsonify({"ok": True, "queue": _queue_estimate(ws, payload, save=True)})
+
+
+@app.route("/api/queue/estimate", methods=["POST"])
+def api_queue_estimate():
+    ws = _workspace()
+    if ws is None:
+        return jsonify({"ok": True, "queue": _empty_queue()})
+    payload = _queue_payload(request.get_json(force=True) or {})
+    error = _validate_queue(ws, payload)
+    if error:
+        return jsonify({"ok": False, "error": error}), 400
+    return jsonify({"ok": True, "queue": _queue_estimate(ws, payload)})
+
+
+@app.route("/api/queue/start", methods=["POST"])
+def api_queue_start():
+    ws = _workspace()
+    if ws is None:
+        return jsonify({"ok": False, "error": "Upload a workspace first."}), 400
+    data = request.get_json(force=True) or {}
+    queue_path = ws.root / queue_module.QUEUE_FILENAME
+    ok, error = controller.start_queue(
+        str(ws.root),
+        str(queue_path),
+        keyboard=data.get("keyboard"),
+        mouse=data.get("mouse"),
+        start_delay_ms=data.get("start_delay_ms"),
+        focus_vscode=bool(data.get("focus_vscode", True)),
+    )
+    if not ok:
+        return jsonify({"ok": False, "error": error}), 409
+    return jsonify({"ok": True, "queue": _queue_estimate(ws)})
+
+
+@app.route("/api/queue/reset", methods=["POST"])
+def api_queue_reset():
+    ws = _workspace()
+    if ws is None:
+        return jsonify({"ok": False, "error": "Upload a workspace first."}), 400
+    store = _queue_store(ws)
+    store.load()
+    store.reset_runtime()
+    return jsonify({
+        "ok": True,
+        "queue": estimator.estimate_queue(
+            store.snapshot(), ws.root, verify=_queue_verify()),
+    })
+
+
+@app.route("/api/queue/clear", methods=["POST"])
+def api_queue_clear():
+    ws = _workspace()
+    if ws is None:
+        return jsonify({"ok": False, "error": "Upload a workspace first."}), 400
+    store = _queue_store(ws)
+    store.clear()
+    return jsonify({"ok": True, "queue": _empty_queue()})
 
 
 @app.route("/api/start", methods=["POST"])
@@ -1682,6 +2576,58 @@ def api_settings_preset():
     warnings = settings.apply_preset(data.get("name", ""))
     config.save_config()
     return jsonify({"ok": True, "settings": asdict(config.cfg), "warnings": warnings})
+
+
+@app.route("/api/drunken/preview", methods=["POST"])
+def api_drunken_preview():
+    data = request.get_json(force=True) or {}
+    seed = data.get("seed")
+    rng = random.Random(seed) if seed is not None else None
+    words = data.get("words") or [
+        "implementation", "consideration", "function", "variable",
+        "dictionary", "typing", "something", "return",
+    ]
+    typist = drunken.DrunkenTypist(rng=rng)
+    examples = typist.preview([str(word) for word in words][:12])
+    return jsonify({
+        "ok": True,
+        "examples": examples,
+        "effective": {
+            "short": typist.chance("word"),
+            "long": typist.chance("extraordinarily"),
+        },
+        "cap": drunken.MAX_CHANCE,
+    })
+
+
+_KEY_LABELS = {" ": "space", "\n": "enter", "\t": "tab", "\b": "backspace"}
+
+
+def _key_label(char):
+    return _KEY_LABELS.get(char, char)
+
+
+@app.route("/api/ergonomics/preview", methods=["POST"])
+def api_ergonomics_preview():
+    report = ergonomics.layout_report()
+    model = ergonomics.Ergonomics(layout=report["effective"], rng=random.Random(0))
+    pairs = [
+        ("a", "a"), ("t", "h"), ("a", "s"), ("e", "d"),
+        ("f", "v"), ("a", "i"), ("a", "9"), ("a", "A"),
+        (".", "a"), ("a", " "),
+    ]
+    rows = []
+    for previous, current in pairs:
+        rows.append({
+            "label": f"{_key_label(previous)} → {_key_label(current)}",
+            "ms": model.estimate(previous, current),
+        })
+    return jsonify({
+        "ok": True,
+        "layout": report,
+        "enabled": bool(getattr(config.cfg, "ERGONOMICS_ENABLED", True)),
+        "pairs": rows,
+    })
 
 
 @app.errorhandler(413)

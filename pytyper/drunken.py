@@ -1,94 +1,48 @@
 """Occasional human typing mistakes ("drunken" mode).
 
-A word is finished with one wrong key (a neighbour on the active layout), a
-dropped letter or a doubled letter; the typer then notices, backspaces over
-what it typed and types the word correctly.
+A word is finished with one wrong key (a neighbour on the active layout), two
+swapped letters, a dropped letter or a doubled letter; the typer then notices,
+backspaces over what it typed and types the word correctly.
 """
 
-import math
 import random
 from collections import namedtuple
 
 from . import config
+from .keyboard import DEFAULT_LAYOUT, LAYOUTS, layout_names, neighbours
+from .keyboard import typable as _typable
 
 Mistake = namedtuple("Mistake", "text kind position")
 
-# Chance that any single word gets mistyped, before the long-word boost.
+# Chance that an average word gets mistyped, before the long-word boost.
 LEVELS = {"low": 0.02, "medium": 0.05, "high": 0.10, "extreme": 0.18}
 
-# Rows of each layout; the second value is the horizontal offset of the row.
-LAYOUTS = {
-    "dvorak": (
-        ("`1234567890[]", 0.0),
-        ("',.pyfgcrl/=\\", 0.0),
-        ("aoeuidhtns-", 0.25),
-        (";qjkxbmwvz", 0.50),
-    ),
-    "qwerty": (
-        ("`1234567890-=", 0.0),
-        ("qwertyuiop[]\\", 0.0),
-        ("asdfghjkl;'", 0.25),
-        ("zxcvbnm,./", 0.75),
-    ),
-    "colemak": (
-        ("`1234567890-=", 0.0),
-        ("qwfpgjluy;[]\\", 0.0),
-        ("arstdhneio'", 0.25),
-        ("zxcvbkm,./", 0.75),
-    ),
-    "azerty": (
-        ("&é\"'(-è_çà)=", 0.0),
-        ("azertyuiop^$", 0.0),
-        ("qsdfghjklmù", 0.25),
-        ("wxcvbn,;:!", 0.75),
-    ),
+# No setting may push the per-word chance above this value.
+MAX_CHANCE = 0.30
+
+# Relative frequency of each mistake kind. Humans mostly hit a neighbour key or
+# swap two letters; dropped and doubled letters are rarer.
+KIND_WEIGHTS = {
+    "substitute": 45,
+    "transpose": 30,
+    "omit": 15,
+    "double": 10,
 }
-
-_MAX_DISTANCE = 1.45
-_neighbour_cache = {}
-
-
-def layout_names():
-    return list(LAYOUTS)
-
-
-def neighbours(layout):
-    """Map every letter/digit to the keys next to it on `layout`."""
-    key = (layout or "qwerty").strip().lower()
-    if key in _neighbour_cache:
-        return _neighbour_cache[key]
-
-    rows = LAYOUTS.get(key) or LAYOUTS["qwerty"]
-    keys = []
-    for row_index, (row, offset) in enumerate(rows):
-        for column, char in enumerate(row):
-            keys.append((char, float(row_index), column + offset))
-
-    mapping = {}
-    for char, row, column in keys:
-        if not char.isalnum():
-            continue
-        close = []
-        for other, other_row, other_column in keys:
-            if other == char or not other.isalnum():
-                continue
-            if abs(other_row - row) > 1:
-                continue
-            if math.hypot(other_column - column, other_row - row) <= _MAX_DISTANCE:
-                close.append(other)
-        if close:
-            mapping[char] = tuple(close)
-
-    _neighbour_cache[key] = mapping
-    return mapping
 
 
 class DrunkenTypist:
     """Decides when and how a word is mistyped."""
 
+    def __init__(self, rng=None):
+        # Injectable RNG keeps the behaviour deterministic in tests.
+        self._random = random if rng is None else rng
+        self._mood = 1.0
+
     def chance(self, word):
+        """Probability that `word` is mistyped, ignoring the drift below."""
         cfg = config.cfg
-        base = LEVELS.get(str(getattr(cfg, "DRUNKEN_LEVEL", "low")).lower(), LEVELS["low"])
+        base = LEVELS.get(str(getattr(cfg, "DRUNKEN_LEVEL", "medium")).lower(),
+                          LEVELS["medium"])
         length = sum(1 for char in word if char.isalnum())
         minimum = max(1, int(getattr(cfg, "DRUNKEN_LONG_WORD_MIN", 6)))
         boost = float(getattr(cfg, "DRUNKEN_LONG_WORD_BOOST_PERCENT", 50)) / 100.0
@@ -96,33 +50,76 @@ class DrunkenTypist:
             # Short words are mostly typed correctly, long ones carry the show.
             factor = 0.35 + 0.65 * (length / float(minimum))
         else:
-            factor = 1.0 + boost * min(2.0, (length - minimum) / float(minimum))
-        return min(0.6, base * factor)
+            # The +1 means a word exactly at the threshold already gets a
+            # little boost, matching the "at least this long" help text.
+            factor = 1.0 + boost * ((length - minimum + 1) / float(minimum))
+        return min(MAX_CHANCE, base * factor)
 
     def _kinds(self, word):
         cfg = config.cfg
         kinds = []
         if getattr(cfg, "DRUNKEN_MISTAKE_SUBSTITUTE", True):
             kinds.append("substitute")
+        if getattr(cfg, "DRUNKEN_MISTAKE_TRANSPOSE", True) and len(word) > 1:
+            kinds.append("transpose")
         if getattr(cfg, "DRUNKEN_MISTAKE_OMIT", True) and len(word) > 2:
             kinds.append("omit")
         if getattr(cfg, "DRUNKEN_MISTAKE_DOUBLE", True):
             kinds.append("double")
-        random.shuffle(kinds)
-        return kinds
+
+        # Weighted order, so the most human mistakes are tried first.
+        order = []
+        while kinds:
+            weights = [KIND_WEIGHTS[kind] for kind in kinds]
+            kind = self._random.choices(kinds, weights=weights, k=1)[0]
+            order.append(kind)
+            kinds.remove(kind)
+        return order
+
+    @staticmethod
+    def _already_doubled(word, index):
+        char = word[index].lower()
+        if index > 0 and word[index - 1].lower() == char:
+            return True
+        return index + 1 < len(word) and word[index + 1].lower() == char
 
     def _build(self, kind, word, keys):
         positions = [index for index, char in enumerate(word) if char.isalnum()]
         if not positions:
             return None
-        index = random.choice(positions)
+
+        if kind == "transpose":
+            swaps = [
+                index for index in positions
+                if index + 1 < len(word)
+                and _typable(word[index + 1])
+                and word[index + 1].lower() != word[index].lower()
+                and word[index + 1].isdigit() == word[index].isdigit()
+            ]
+            if not swaps:
+                return None
+            index = self._random.choice(swaps)
+            text = word[:index] + word[index + 1] + word[index] + word[index + 2:]
+            return Mistake(text, kind, index)
+
+        if kind == "double":
+            # Avoid creating a triple letter; prefer the end of the word, as
+            # people usually duplicate the last key before noticing.
+            safe = [index for index in positions if not self._already_doubled(word, index)]
+            pool = safe or positions
+            if self._random.random() < 0.5:
+                index = pool[-1]
+            else:
+                index = self._random.choice(pool)
+        else:
+            index = self._random.choice(positions)
         char = word[index]
 
         if kind == "substitute":
             options = keys.get(char.lower())
             if not options:
                 return None
-            replacement = random.choice(options)
+            replacement = self._random.choice(options)
             if char.isupper():
                 replacement = replacement.upper()
             text = word[:index] + replacement + word[index + 1:]
@@ -142,11 +139,33 @@ class DrunkenTypist:
         cfg = config.cfg
         if not word or not getattr(cfg, "DRUNKEN_ENABLED", True):
             return None
-        if random.random() >= self.chance(word):
+
+        # Small random drift makes typos cluster a little (tired spells)
+        # instead of behaving like an independent coin flip every word.
+        self._mood = min(1.5, max(0.65, self._mood + self._random.uniform(-0.05, 0.05)))
+        rate = min(MAX_CHANCE, self.chance(word) * self._mood)
+        if self._random.random() >= rate:
             return None
-        keys = neighbours(getattr(cfg, "KEYBOARD_LAYOUT", "qwerty"))
+
+        keys = neighbours(getattr(cfg, "KEYBOARD_LAYOUT", DEFAULT_LAYOUT))
         for kind in self._kinds(word):
             mistake = self._build(kind, word, keys)
             if mistake is not None:
                 return mistake
         return None
+
+    def preview(self, words, limit=8):
+        """Return one example per enabled mistake kind, for the settings UI."""
+        if not getattr(config.cfg, "DRUNKEN_ENABLED", True):
+            return []
+        keys = neighbours(getattr(config.cfg, "KEYBOARD_LAYOUT", DEFAULT_LAYOUT))
+        examples = []
+        for word in words:
+            for kind in self._kinds(word):
+                mistake = self._build(kind, word, keys)
+                if mistake is not None:
+                    examples.append({"word": word, "text": mistake.text, "kind": mistake.kind})
+                    break
+            if len(examples) >= limit:
+                break
+        return examples

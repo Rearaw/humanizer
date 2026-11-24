@@ -19,7 +19,7 @@ except ModuleNotFoundError:
         f'  "{sys.executable}" -m pip install interception-python'
     )
 
-from . import config, devices
+from . import config, devices, textsafe
 from .mouse import MouseController
 from .parser import CodeParser
 from .source import SourceLoader
@@ -86,13 +86,19 @@ def main() -> int:
     print(f"Using keyboard device {keyboard}, mouse device {mouse}.")
 
     try:
-        src = SourceLoader.load(source_path)
+        raw = SourceLoader.load(source_path)
     except OSError as e:
         print(f"Failed to read {source_path}: {e}")
         return 1
+    sanitized = textsafe.sanitize(
+        raw, normalize=bool(getattr(cfg, "NORMALIZE_UNICODE", True)))
+    src = sanitized.text
     if not src:
-        print("No source loaded.")
+        print("No typeable source loaded (the file is empty or only has unsupported characters).")
         return 1
+    if sanitized.skipped_total:
+        print(f"Skipping {sanitized.skipped_total} unsupported character(s) "
+              "(they cannot be pressed by the driver).")
 
     units = CodeParser.parse(src)
 

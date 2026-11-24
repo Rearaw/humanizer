@@ -1,0 +1,382 @@
+"""Deterministic typing-time estimates for files, sessions and whole queues.
+
+The estimate uses the same timing ingredients as the real typer (ergonomic
+character delays, thinking pauses, block pauses, typo corrections and line
+verification) but with a "mean" random source: every random choice is replaced
+by its average. The result is a stable number that can be shown before a run
+and refreshed whenever the queue or the settings change.
+"""
+
+import copy
+import dataclasses
+import threading
+from dataclasses import asdict, dataclass
+from pathlib import Path
+
+from . import config, ergonomics, textsafe
+from .drunken import DrunkenTypist
+from .ergonomics import Ergonomics
+from .parser import CodeParser
+
+# A verified line costs: settle, select, copy, poll the clipboard and restore
+# the caret. Measured average is around 120 ms on a normal desktop.
+VERIFY_ESTIMATE_MS = 120.0
+
+
+class MeanRandom:
+    """Random source whose every choice is the expected value."""
+
+    def uniform(self, low, high):
+        return (low + high) / 2.0
+
+    def random(self):
+        return 0.5
+
+    def choice(self, values):
+        return values[len(values) // 2] if values else None
+
+    def choices(self, population, weights=None, k=1):
+        result = [population[0] if population else None]
+        return (result * k)[:k]
+
+
+@dataclass
+class TextEstimate:
+    seconds: float = 0.0
+    typing_seconds: float = 0.0
+    thinking_seconds: float = 0.0
+    block_pause_seconds: float = 0.0
+    verify_seconds: float = 0.0
+    drunken_seconds: float = 0.0
+    characters: int = 0
+    words: int = 0
+    lines: int = 0
+    units: int = 0
+    skipped: int = 0
+    normalized: int = 0
+
+    def as_dict(self) -> dict:
+        data = asdict(self)
+        for key, value in data.items():
+            if key.endswith("_seconds") or key == "seconds":
+                data[key] = round(max(0.0, value), 3)
+        return data
+
+
+def _value(cfg, name, default):
+    try:
+        return float(getattr(cfg, name, default))
+    except (TypeError, ValueError):
+        return float(default)
+
+
+def _unit_pause_ms(size: int, cfg) -> float:
+    low = _value(cfg, "PAUSE_MIN_MS", 6000)
+    high = _value(cfg, "PAUSE_MAX_MS", 45000)
+    if high < low:
+        low, high = high, low
+    pause = low + (max(0, int(size)) / 60.0) * (high - low)
+    return max(low, min(high, pause))
+
+
+def _think_seconds(words: int, cfg) -> float:
+    if words <= 0:
+        return 0.0
+    low = _value(cfg, "THINK_PAUSE_MIN_MS", 250)
+    high = _value(cfg, "THINK_PAUSE_MAX_MS", 1100)
+    if high < low:
+        low, high = high, low
+    every_low = max(1.0, _value(cfg, "THINK_EVERY_MIN_WORDS", 4))
+    every_high = max(1.0, _value(cfg, "THINK_EVERY_MAX_WORDS", 10))
+    if every_high < every_low:
+        every_low, every_high = every_high, every_low
+    interval = (every_low + every_high) / 2.0
+    return words * ((low + high) / 2.0) / interval / 1000.0
+
+
+def _legacy_delay(position: int, cfg) -> float:
+    """The flat character delay used when ergonomic timing is disabled."""
+    delay = _value(cfg, "BASE_CHAR_DELAY_MS", 65) + max(0, int(position)) * 6
+    delay = max(_value(cfg, "MIN_CHAR_DELAY_MS", 30), delay)
+    delay = min(_value(cfg, "MAX_CHAR_DELAY_MS", 180), delay)
+    return max(10.0, delay)
+
+
+def estimate_text(text: str, cfg=None, layout=None, verify: bool = False,
+                  normalize: bool = None) -> TextEstimate:
+    """Estimate how long ``text`` takes with the current settings."""
+    cfg = cfg or config.cfg
+    if normalize is None:
+        normalize = bool(getattr(cfg, "NORMALIZE_UNICODE", True))
+    sanitized = textsafe.sanitize(text or "", normalize=normalize)
+    clean = sanitized.text
+    result = TextEstimate(skipped=sanitized.skipped_total,
+                          normalized=sanitized.normalized_total)
+    if not clean:
+        return result
+
+    units = CodeParser.parse(clean)
+    model = Ergonomics(layout=layout or ergonomics.effective_layout(cfg),
+                       rng=MeanRandom())
+    typist = DrunkenTypist(rng=MeanRandom()) \
+        if bool(getattr(cfg, "DRUNKEN_ENABLED", True)) else None
+
+    base_delay = max(1.0, _value(cfg, "BASE_CHAR_DELAY_MS", 65))
+    retype_extra = max(0.0, _value(cfg, "DRUNKEN_RETYPE_EXTRA_MS", 45))
+    notice = max(0.0, _value(cfg, "DRUNKEN_PAUSE_MS", 350))
+    newline_delay = max(0.0, _value(cfg, "NEWLINE_DELAY_MS", 50))
+    tab_spaces = max(0, int(getattr(cfg, "TAB_SPACES", 4)))
+
+    typing_ms = 0.0
+    words = 0
+    keys = 0
+    previous = None
+
+    def char_delay(prev, char, position=1, word_length=1):
+        delay = model.delay(prev, char, position, word_length)
+        if delay is None:
+            return _legacy_delay(position, cfg)
+        return float(delay)
+
+    for unit in units:
+        word = ""
+
+        def flush_word():
+            nonlocal typing_ms, words, keys, previous
+            if not word:
+                return
+            model.begin_word(word)
+            for position, char in enumerate(word, start=1):
+                typing_ms += char_delay(previous, char, position, len(word))
+                previous = char
+                keys += 1
+            model.end_word(word)
+            words += 1
+
+            if typist is not None:
+                chance = max(0.0, typist.chance(word))
+                if chance:
+                    average_key = model.estimate(previous, previous) or base_delay
+                    # wrong word + backspaces + correct retype
+                    extra_ms = notice + average_key * (2 * len(word)) + retype_extra * len(word)
+                    result.drunken_seconds += chance * extra_ms / 1000.0
+
+        for char in unit:
+            if char in " \n\t":
+                flush_word()
+                if char == "\t":
+                    for _ in range(tab_spaces):
+                        typing_ms += char_delay(previous, " ", 1, 1)
+                        previous = " "
+                        keys += 1
+                elif char == " ":
+                    typing_ms += char_delay(previous, " ", 1, 1)
+                    previous = " "
+                    keys += 1
+                else:
+                    typing_ms += char_delay(previous, "\n", 1, 1)
+                    typing_ms += newline_delay
+                    previous = "\n"
+                    keys += 1
+            else:
+                word += char
+        flush_word()
+
+        result.units += 1
+        result.block_pause_seconds += _unit_pause_ms(CodeParser.size_of(unit), cfg) / 1000.0
+
+    result.typing_seconds = typing_ms / 1000.0
+    result.thinking_seconds = _think_seconds(words, cfg)
+    result.characters = keys
+    result.words = words
+    result.lines = clean.count("\n") + (0 if clean.endswith("\n") else 1) if clean else 0
+    if verify:
+        non_empty = sum(1 for line in clean.split("\n") if line.strip())
+        result.verify_seconds = non_empty * VERIFY_ESTIMATE_MS / 1000.0
+
+    result.seconds = max(0.0, result.typing_seconds + result.thinking_seconds
+                         + result.block_pause_seconds + result.verify_seconds
+                         + result.drunken_seconds)
+    return result
+
+
+_cache = {}
+_cache_lock = threading.Lock()
+_CACHE_LIMIT = 512
+
+
+def _settings_key(cfg) -> tuple:
+    names = sorted(field.name for field in dataclasses.fields(type(cfg)))
+    values = []
+    for name in names:
+        value = getattr(cfg, name, None)
+        if isinstance(value, (str, int, float, bool)) or value is None:
+            values.append((name, value))
+        else:
+            values.append((name, repr(value)))
+    return tuple(values)
+
+
+def _layout_key(cfg, layout):
+    return str(layout or ergonomics.effective_layout(cfg))
+
+
+def estimate_file(path, cfg=None, layout=None, verify: bool = False) -> TextEstimate:
+    """Estimate one file, cached until its content or the settings change."""
+    cfg = cfg or config.cfg
+    path = Path(path)
+    try:
+        stat = path.stat()
+    except OSError as exc:
+        raise FileNotFoundError(str(path)) from exc
+    key = (str(path.resolve()), stat.st_mtime_ns, stat.st_size,
+           _settings_key(cfg), _layout_key(cfg, layout), bool(verify))
+
+    with _cache_lock:
+        cached = _cache.get(key)
+    if cached is not None:
+        return copy.deepcopy(cached)
+
+    text = path.read_text(encoding="utf-8", errors="replace")
+    estimate = estimate_text(text, cfg=cfg, layout=layout, verify=verify)
+    with _cache_lock:
+        if len(_cache) >= _CACHE_LIMIT:
+            for old_key in list(_cache)[: _CACHE_LIMIT // 4]:
+                _cache.pop(old_key, None)
+        _cache[key] = copy.deepcopy(estimate)
+    return estimate
+
+
+def _mid_ms(low, high) -> float:
+    low = max(0, int(low or 0))
+    high = max(0, int(high or 0))
+    if high < low:
+        low, high = high, low
+    return (low + high) / 2000.0
+
+
+def _resolve(root: Path, relative: str):
+    relative = str(relative or "").replace("\\", "/").strip("/")
+    target = (root / relative).resolve()
+    if target != root and root not in target.parents:
+        return None
+    return target
+
+
+def estimate_queue(queue_data: dict, workspace_root, cfg=None, verify: bool = False) -> dict:
+    """Return a copy of ``queue_data`` enriched with per-file estimates."""
+    cfg = cfg or config.cfg
+    root = Path(workspace_root).resolve() if workspace_root else None
+    layout = ergonomics.effective_layout(cfg)
+    data = copy.deepcopy(queue_data or {})
+    sessions = [session for session in data.get("sessions", []) if session.get("files")]
+
+    queue_totals = {"typing_seconds": 0.0, "pause_seconds": 0.0,
+                    "break_seconds": 0.0, "total_seconds": 0.0,
+                    "skipped": 0, "normalized": 0}
+
+    for session_index, session in enumerate(sessions):
+        last_session = session_index == len(sessions) - 1
+        files = session.get("files", [])
+        session_totals = {"typing_seconds": 0.0, "pause_seconds": 0.0,
+                          "break_seconds": 0.0, "total_seconds": 0.0,
+                          "skipped": 0, "normalized": 0}
+        break_seconds = _mid_ms(session.get("break_min_ms", 0),
+                                session.get("break_max_ms", 0))
+
+        file_data = []
+        for entry in files:
+            estimate = None
+            error = ""
+            missing = False
+            empty = False
+            size = 0
+            source = _resolve(root, entry.get("path", "")) if root else None
+            if source is None or not source.is_file():
+                missing = True
+                error = "File not found in this workspace."
+            else:
+                try:
+                    size = source.stat().st_size
+                    empty = size == 0
+                    if empty:
+                        error = "File is empty."
+                    elif size > 20 * 1024 * 1024:
+                        error = "File is too large to estimate."
+                    else:
+                        estimate = estimate_file(source, cfg=cfg, layout=layout, verify=verify)
+                        if estimate.characters == 0 and estimate.skipped:
+                            error = "Only unsupported characters."
+                except (OSError, ValueError) as exc:
+                    error = str(exc)
+
+            file_data.append({
+                "entry": entry,
+                "estimate": estimate,
+                "error": error,
+                "missing": missing,
+                "empty": empty,
+                "size": size,
+                "usable": (not missing and not empty and estimate is not None
+                           and (estimate.characters > 0 or estimate.seconds > 0)),
+                "pause_mid": _mid_ms(entry.get("pause_min_ms", 0),
+                                     entry.get("pause_max_ms", 0)),
+            })
+
+        usable_rank = {}
+        rank = 0
+        for index, item in enumerate(file_data):
+            if item["usable"]:
+                usable_rank[index] = rank
+                rank += 1
+        for file_index, item in enumerate(file_data):
+            entry = item["entry"]
+            usable = item["usable"]
+            file_pause = 0.0
+            file_break = 0.0
+            if usable:
+                rank = usable_rank[file_index]
+                if rank < len(usable_rank) - 1:
+                    file_pause = item["pause_mid"]
+                elif not last_session:
+                    file_break = break_seconds
+
+            estimate = item["estimate"]
+            typing_seconds = estimate.seconds if estimate else 0.0
+            total_seconds = typing_seconds + file_pause + file_break
+            entry["estimate"] = {
+                "typing_seconds": round(typing_seconds, 3),
+                "pause_seconds": round(file_pause, 3),
+                "break_seconds": round(file_break, 3),
+                "total_seconds": round(total_seconds, 3),
+                "size": item["size"],
+                "missing": item["missing"],
+                "empty": item["empty"],
+                "error": item["error"],
+                "usable": usable,
+                "skipped": estimate.skipped if estimate else 0,
+                "normalized": estimate.normalized if estimate else 0,
+                "characters": estimate.characters if estimate else 0,
+                "words": estimate.words if estimate else 0,
+                "lines": estimate.lines if estimate else 0,
+                "units": estimate.units if estimate else 0,
+                "breakdown": estimate.as_dict() if estimate else None,
+            }
+            for key in ("typing_seconds", "pause_seconds", "break_seconds",
+                        "total_seconds", "skipped", "normalized"):
+                session_totals[key] += entry["estimate"][key]
+
+        session["estimate"] = {key: round(value, 3) for key, value in session_totals.items()}
+        session["pending_count"] = sum(
+            1 for entry in files if entry.get("status") != "done")
+        session["done_count"] = sum(
+            1 for entry in files if entry.get("status") == "done")
+        for key in queue_totals:
+            queue_totals[key] += session_totals[key]
+
+    data["estimate"] = {key: round(value, 3) for key, value in queue_totals.items()}
+    data["file_count"] = sum(len(session.get("files", [])) for session in sessions)
+    data["pending_count"] = sum(
+        1 for session in sessions for entry in session.get("files", [])
+        if entry.get("status") != "done")
+    return data
