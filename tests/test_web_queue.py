@@ -38,7 +38,11 @@ def test_queue_save_get_and_estimates(client):
     saved = data["queue"]
     assert saved["pending_count"] == 2
     assert saved["estimate"]["total_seconds"] > 0
+    assert saved["estimate"]["lines"] == 2
+    assert saved["estimate"]["lines_remaining"] == 2
     assert saved["sessions"][0]["files"][0]["estimate"]["pause_seconds"] == 2.0
+    assert saved["sessions"][0]["files"][0]["estimate"]["lines"] == 1
+    assert saved["sessions"][0]["files"][0]["estimate"]["lines_remaining"] == 1
 
     response = http.get("/api/queue")
     assert response.status_code == 200

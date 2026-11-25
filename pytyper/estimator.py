@@ -9,8 +9,9 @@ and refreshed whenever the queue or the settings change.
 
 import copy
 import dataclasses
+import hashlib
 import threading
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 from . import config, ergonomics, textsafe
@@ -40,6 +41,13 @@ class MeanRandom:
         return (result * k)[:k]
 
 
+def count_lines(text: str) -> int:
+    """Line count that treats a final newline as a terminator, not a new line."""
+    if not text:
+        return 0
+    return text.count("\n") + (0 if text.endswith("\n") else 1)
+
+
 @dataclass
 class TextEstimate:
     seconds: float = 0.0
@@ -54,9 +62,15 @@ class TextEstimate:
     units: int = 0
     skipped: int = 0
     normalized: int = 0
+    # Internal helpers for mapping saved block progress back to lines. They are
+    # deliberately left out of the public breakdown.
+    unit_lines: list[int] = field(default_factory=list)
+    digest: str = ""
 
     def as_dict(self) -> dict:
         data = asdict(self)
+        data.pop("unit_lines", None)
+        data.pop("digest", None)
         for key, value in data.items():
             if key.endswith("_seconds") or key == "seconds":
                 data[key] = round(max(0.0, value), 3)
@@ -115,6 +129,7 @@ def estimate_text(text: str, cfg=None, layout=None, verify: bool = False,
     if not clean:
         return result
 
+    result.digest = hashlib.sha256(clean.encode("utf-8")).hexdigest()
     units = CodeParser.parse(clean)
     model = Ergonomics(layout=layout or ergonomics.effective_layout(cfg),
                        rng=MeanRandom())
@@ -183,13 +198,14 @@ def estimate_text(text: str, cfg=None, layout=None, verify: bool = False,
         flush_word()
 
         result.units += 1
+        result.unit_lines.append(count_lines(unit))
         result.block_pause_seconds += _unit_pause_ms(CodeParser.size_of(unit), cfg) / 1000.0
 
     result.typing_seconds = typing_ms / 1000.0
     result.thinking_seconds = _think_seconds(words, cfg)
     result.characters = keys
     result.words = words
-    result.lines = clean.count("\n") + (0 if clean.endswith("\n") else 1) if clean else 0
+    result.lines = sum(result.unit_lines)
     if verify:
         non_empty = sum(1 for line in clean.split("\n") if line.strip())
         result.verify_seconds = non_empty * VERIFY_ESTIMATE_MS / 1000.0
@@ -263,6 +279,30 @@ def _resolve(root: Path, relative: str):
     return target
 
 
+def _completed_lines(estimate, entry) -> int:
+    """Lines already typed according to the saved block progress."""
+    if estimate is None:
+        return 0
+    if entry.get("status") == "done":
+        return estimate.lines
+    progress = entry.get("progress")
+    if not isinstance(progress, dict):
+        return 0
+    saved_hash = str(progress.get("hash") or "")
+    if saved_hash and estimate.digest and saved_hash != estimate.digest:
+        # The file changed since the saved progress; it starts from the top.
+        return 0
+    try:
+        saved_units = int(progress.get("units") or 0)
+        saved_index = int(progress.get("index") or 0)
+    except (TypeError, ValueError):
+        return 0
+    if saved_units != estimate.units:
+        return 0
+    index = max(0, min(estimate.units, saved_index))
+    return sum(estimate.unit_lines[:index])
+
+
 def estimate_queue(queue_data: dict, workspace_root, cfg=None, verify: bool = False) -> dict:
     """Return a copy of ``queue_data`` enriched with per-file estimates."""
     cfg = cfg or config.cfg
@@ -273,14 +313,16 @@ def estimate_queue(queue_data: dict, workspace_root, cfg=None, verify: bool = Fa
 
     queue_totals = {"typing_seconds": 0.0, "pause_seconds": 0.0,
                     "break_seconds": 0.0, "total_seconds": 0.0,
-                    "skipped": 0, "normalized": 0}
+                    "skipped": 0, "normalized": 0,
+                    "lines": 0, "lines_done": 0, "lines_remaining": 0}
 
     for session_index, session in enumerate(sessions):
         last_session = session_index == len(sessions) - 1
         files = session.get("files", [])
         session_totals = {"typing_seconds": 0.0, "pause_seconds": 0.0,
                           "break_seconds": 0.0, "total_seconds": 0.0,
-                          "skipped": 0, "normalized": 0}
+                          "skipped": 0, "normalized": 0,
+                          "lines": 0, "lines_done": 0, "lines_remaining": 0}
         break_seconds = _mid_ms(session.get("break_min_ms", 0),
                                 session.get("break_max_ms", 0))
 
@@ -344,6 +386,11 @@ def estimate_queue(queue_data: dict, workspace_root, cfg=None, verify: bool = Fa
             estimate = item["estimate"]
             typing_seconds = estimate.seconds if estimate else 0.0
             total_seconds = typing_seconds + file_pause + file_break
+            lines = estimate.lines if estimate else 0
+            lines_done = _completed_lines(estimate, entry)
+            if entry.get("status") == "done":
+                lines_done = lines
+            lines_done = max(0, min(lines, lines_done))
             entry["estimate"] = {
                 "typing_seconds": round(typing_seconds, 3),
                 "pause_seconds": round(file_pause, 3),
@@ -358,12 +405,15 @@ def estimate_queue(queue_data: dict, workspace_root, cfg=None, verify: bool = Fa
                 "normalized": estimate.normalized if estimate else 0,
                 "characters": estimate.characters if estimate else 0,
                 "words": estimate.words if estimate else 0,
-                "lines": estimate.lines if estimate else 0,
+                "lines": lines,
+                "lines_done": lines_done,
+                "lines_remaining": max(0, lines - lines_done),
                 "units": estimate.units if estimate else 0,
                 "breakdown": estimate.as_dict() if estimate else None,
             }
             for key in ("typing_seconds", "pause_seconds", "break_seconds",
-                        "total_seconds", "skipped", "normalized"):
+                        "total_seconds", "skipped", "normalized",
+                        "lines", "lines_done", "lines_remaining"):
                 session_totals[key] += entry["estimate"][key]
 
         session["estimate"] = {key: round(value, 3) for key, value in session_totals.items()}

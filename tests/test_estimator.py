@@ -55,6 +55,14 @@ def test_verification_adds_overhead():
     assert verified.seconds > plain.seconds
 
 
+def test_estimate_counts_lines_per_unit():
+    result = estimator.estimate_text("a = 1\nb = 2\nc = 3\n")
+    assert result.lines == 3
+    assert result.units == 3
+    assert result.unit_lines == [1, 1, 1]
+    assert "unit_lines" not in result.as_dict()
+
+
 def test_queue_totals_and_pause_placement(tmp_path):
     (tmp_path / "a.py").write_text("a = 1\n", encoding="utf-8")
     (tmp_path / "b.py").write_text("b = 2\n", encoding="utf-8")
@@ -81,6 +89,60 @@ def test_queue_totals_and_pause_placement(tmp_path):
         first["estimate"]["typing_seconds"] + 10.0 + second["estimate"]["typing_seconds"])
     assert enriched["estimate"]["total_seconds"] == pytest.approx(
         session["estimate"]["total_seconds"])
+
+
+def test_queue_totals_include_total_and_remaining_lines(tmp_path):
+    (tmp_path / "a.py").write_text("a = 1\nb = 2\nc = 3\n", encoding="utf-8")
+    (tmp_path / "b.py").write_text("x = 1\ny = 2\n", encoding="utf-8")
+    a_estimate = estimator.estimate_file(tmp_path / "a.py")
+    data = queue.normalize({"sessions": [{
+        "id": "s1",
+        "files": [
+            {
+                "id": "a",
+                "path": "a.py",
+                "status": "typing",
+                "progress": {"hash": a_estimate.digest, "index": 1, "units": 3},
+            },
+            {"id": "b", "path": "b.py", "status": "done"},
+        ],
+    }]})
+
+    enriched = estimator.estimate_queue(data, tmp_path)
+    first, second = enriched["sessions"][0]["files"]
+
+    assert first["estimate"]["lines"] == 3
+    assert first["estimate"]["lines_done"] == 1
+    assert first["estimate"]["lines_remaining"] == 2
+    assert second["estimate"]["lines"] == 2
+    assert second["estimate"]["lines_remaining"] == 0
+
+    session = enriched["sessions"][0]["estimate"]
+    assert session["lines"] == 5
+    assert session["lines_done"] == 3
+    assert session["lines_remaining"] == 2
+    assert enriched["estimate"]["lines"] == 5
+    assert enriched["estimate"]["lines_remaining"] == 2
+
+
+def test_stale_progress_does_not_consume_lines(tmp_path):
+    (tmp_path / "a.py").write_text("a = 1\nb = 2\nc = 3\n", encoding="utf-8")
+    data = queue.normalize({"sessions": [{
+        "id": "s1",
+        "files": [{
+            "id": "a",
+            "path": "a.py",
+            "status": "typing",
+            "progress": {"hash": "old-hash", "index": 1, "units": 3},
+        }],
+    }]})
+
+    enriched = estimator.estimate_queue(data, tmp_path)
+    entry = enriched["sessions"][0]["files"][0]["estimate"]
+
+    assert entry["lines"] == 3
+    assert entry["lines_done"] == 0
+    assert entry["lines_remaining"] == 3
 
 
 def test_session_break_goes_to_the_last_usable_file(tmp_path):

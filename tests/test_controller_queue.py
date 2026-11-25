@@ -40,6 +40,8 @@ def test_prepare_entries_skips_missing_and_moves_the_break(tmp_path):
     assert first["last_session"] is False
     assert first["file_index"] == 1
     assert first["file_total"] == 1
+    assert first["lines"] == 1
+    assert first["unit_lines"] == [1]
     assert estimates["a"]["pause_seconds"] == 0
     # Default session break: midpoint of 4-7 minutes.
     assert estimates["a"]["break_seconds"] == 330.0
@@ -172,6 +174,8 @@ def test_full_queue_run_uses_pauses_and_breaks(tmp_path, monkeypatch):
     assert status["phase"] == "done", status
     assert typed == ["a = 1\n", "b = 2\n", "a = 1\n"]
     assert [kind for kind, _ in waits] == ["countdown", "file-pause", "session-break"]
+    assert status["queue_lines_total"] == 3
+    assert status["queue_lines_remaining"] == 0
 
     final = store.load()
     files = [entry for session in final["sessions"] for entry in session["files"]]

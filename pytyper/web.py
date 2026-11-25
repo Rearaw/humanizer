@@ -521,6 +521,10 @@ function fmtDuration(seconds) {
 function fmtRange(lowMs, highMs) {
   return fmtDuration((Number(lowMs) || 0) / 1000) + " – " + fmtDuration((Number(highMs) || 0) / 1000);
 }
+function fmtLines(count) {
+  count = Math.max(0, Math.round(Number(count) || 0));
+  return count + (count === 1 ? " line" : " lines");
+}
 function fmtMinutes(ms) {
   return Math.round((Number(ms) || 0) / 600) / 100;
 }
@@ -823,9 +827,13 @@ function queueEstimateText(entry, kind) {
   const estimate = entry && entry.estimate;
   if (!estimate) return "—";
   if (estimate.error) return "⚠ " + estimate.error;
-  if (kind === "session") return "~" + fmtDuration(estimate.total_seconds);
+  const lines = Math.max(0, Number(estimate.lines) || 0);
+  const linesLeft = Math.max(0, Number(estimate.lines_remaining ?? lines) || 0);
+  const lineText = fmtLines(lines) + " · " + linesLeft + " left";
+  if (kind === "session") return "~" + fmtDuration(estimate.total_seconds) + " · " + lineText;
   let text = "~" + fmtDuration(estimate.typing_seconds);
   if (kind === "file") {
+    text += " · " + lineText;
     if (estimate.pause_seconds) text += " + " + fmtDuration(estimate.pause_seconds) + " pause";
     if (estimate.break_seconds) text += " + " + fmtDuration(estimate.break_seconds) + " break";
     if (estimate.skipped) text += " · " + estimate.skipped + " skipped";
@@ -837,9 +845,17 @@ function queueSummaryHtml() {
   const estimate = S.queue.estimate || {};
   const files = S.queue.file_count !== undefined ? S.queue.file_count : queueFiles().length;
   const pending = S.queue.pending_count !== undefined ? S.queue.pending_count : queuePendingCount();
+  const lines = Math.max(0, Number(estimate.lines) || 0);
+  const liveLeft = S.status && S.status.mode === "queue" && S.status.running
+    ? Number(S.status.queue_lines_remaining) : NaN;
+  const linesLeft = Number.isFinite(liveLeft)
+    ? Math.max(0, liveLeft)
+    : Math.max(0, Number(estimate.lines_remaining ?? lines) || 0);
   const chips = [
     "<strong>" + files + "</strong> file" + (files === 1 ? "" : "s"),
     "<strong>" + pending + "</strong> pending",
+    "<strong>" + lines + "</strong> line" + (lines === 1 ? "" : "s") +
+      " · <strong>" + linesLeft + "</strong> remaining",
     "typing <strong>~" + fmtDuration(estimate.typing_seconds) + "</strong>",
   ];
   if (estimate.pause_seconds) chips.push("file pauses <strong>" + fmtDuration(estimate.pause_seconds) + "</strong>");
@@ -1607,6 +1623,10 @@ function updateStatus(status) {
       parts.push("File " + status.queue_file_index + "/" + status.queue_file_total);
     }
     if (status.queue_file_name) parts.push(status.queue_file_name);
+    if (status.queue_file_lines) {
+      parts.push(fmtLines(status.queue_file_lines) + " · " +
+        Math.max(0, Number(status.queue_file_lines_remaining) || 0) + " left");
+    }
     queueLine.textContent = parts.join(" · ");
     queueLine.hidden = false;
   } else {
@@ -1635,7 +1655,9 @@ function updateStatus(status) {
   const eta = $("eta");
   if (status.mode === "queue") {
     if (status.running) {
-      eta.textContent = "~" + fmtDuration(status.queue_eta_seconds || 0) + " left";
+      const linesLeft = Math.max(0, Number(status.queue_lines_remaining) || 0);
+      eta.textContent = "~" + fmtDuration(status.queue_eta_seconds || 0) + " left" +
+        (linesLeft ? " · " + linesLeft + " lines left" : "");
     } else if (status.phase === "done") {
       eta.textContent = "~" + fmtDuration(status.queue_estimate_seconds || 0) + " estimated";
     } else {
@@ -1654,7 +1676,7 @@ function updateStatus(status) {
     $("btn-pause").textContent = "Pause";
   }
   setQueueLocked(!!status.running);
-  updateButtons();
+  updateQueueEstimates();
 }
 
 function updateButtons() {

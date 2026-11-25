@@ -53,6 +53,10 @@ status = {
     "queue_file_total": 0,
     "queue_file_name": "",
     "queue_file_status": "",
+    "queue_file_lines": 0,
+    "queue_file_lines_remaining": 0,
+    "queue_lines_total": 0,
+    "queue_lines_remaining": 0,
     "queue_estimate_seconds": 0,
     "queue_eta_seconds": 0,
     "pause_kind": "",
@@ -250,8 +254,10 @@ def _reset_status(mode: str, message: str):
             words=0, skipped=0, last_skip="", mode=mode,
             queue_session_index=0, queue_session_total=0, queue_session_name="",
             queue_file_index=0, queue_file_total=0, queue_file_name="",
-            queue_file_status="", queue_estimate_seconds=0, queue_eta_seconds=0,
-            pause_kind="", pause_remaining=0)
+            queue_file_status="", queue_file_lines=0,
+            queue_file_lines_remaining=0, queue_lines_total=0,
+            queue_lines_remaining=0, queue_estimate_seconds=0,
+            queue_eta_seconds=0, pause_kind="", pause_remaining=0)
 
 
 def _run(source_path, state_path, keyboard, mouse, start_delay_ms, focus_vscode, target_file):
@@ -437,6 +443,8 @@ def _prepare_queue_entries(entries, estimates, workspace_root, store):
         info["loaded"] = loaded
         info["text"] = text
         info["units"] = units
+        info["unit_lines"] = [estimator.count_lines(unit) for unit in units]
+        info["lines"] = sum(info["unit_lines"])
         info["digest"] = simple_hash(text)
         usable.append(info)
 
@@ -489,7 +497,7 @@ def _run_queue(workspace_root, queue_path, keyboard, mouse, start_delay_ms, focu
     store = queue_module.QueueStore(queue_path)
     store.load()
     current_file = {"id": None, "started": None}
-    remaining = {"seconds": 0.0}
+    remaining = {"seconds": 0.0, "lines": 0}
 
     try:
         queue_data = store.snapshot()
@@ -521,6 +529,12 @@ def _run_queue(workspace_root, queue_path, keyboard, mouse, start_delay_ms, focu
             float(estimates.get(info["file"]["id"], {}).get("total_seconds", 0) or 0)
             for info in entries)
         remaining["seconds"] = pending_seconds
+        remaining["lines"] = sum(
+            int(estimates.get(info["file"]["id"], {}).get("lines_remaining", 0) or 0)
+            for info in entries)
+        total_lines = sum(
+            int(estimates.get(info["file"]["id"], {}).get("lines", 0) or 0)
+            for info in entries)
 
         from .mouse import MouseController
         from .typer import Typer
@@ -533,6 +547,9 @@ def _run_queue(workspace_root, queue_path, keyboard, mouse, start_delay_ms, focu
                 mode="queue", queue_estimate_seconds=round(pending_seconds),
                 queue_eta_seconds=round(pending_seconds),
                 queue_file_total=len(entries),
+                queue_lines_total=total_lines,
+                queue_lines_remaining=remaining["lines"],
+                queue_file_lines=0, queue_file_lines_remaining=0,
                 message="Preparing the queue")
 
         first = True
@@ -547,6 +564,11 @@ def _run_queue(workspace_root, queue_path, keyboard, mouse, start_delay_ms, focu
             relative = entry["path"]
             estimate = estimates.get(file_id) or {}
             typing_estimate = float(estimate.get("typing_seconds", 0) or 0)
+            file_lines = int(estimate.get("lines") or info.get("lines") or 0)
+            file_lines_remaining = int(
+                estimate.get("lines_remaining", file_lines) or 0)
+            file_lines_remaining = max(0, min(file_lines, file_lines_remaining))
+            line_state = {"remaining": file_lines_remaining}
             file_started = time.monotonic()
             current_file = {"id": file_id, "started": file_started}
 
@@ -558,6 +580,9 @@ def _run_queue(workspace_root, queue_path, keyboard, mouse, start_delay_ms, focu
                 queue_file_total=info["file_total"],
                 queue_file_name=relative, target=relative,
                 queue_file_status="typing", current=0, total=0, percent=0,
+                queue_file_lines=file_lines,
+                queue_file_lines_remaining=file_lines_remaining,
+                queue_lines_remaining=remaining["lines"],
                 skipped=int(entry.get("skipped") or 0), last_skip="",
                 message=f"Preparing {relative}")
 
@@ -573,7 +598,10 @@ def _run_queue(workspace_root, queue_path, keyboard, mouse, start_delay_ms, focu
                 store.set_skipped(file_id, int(entry.get("skipped") or 0))
                 remaining["seconds"] = max(
                     0.0, remaining["seconds"] - float(estimate.get("total_seconds", 0) or 0))
+                remaining["lines"] = max(0, remaining["lines"] - file_lines_remaining)
                 _update(queue_eta_seconds=round(remaining["seconds"]),
+                        queue_lines_remaining=remaining["lines"],
+                        queue_file_lines_remaining=0,
                         queue_file_status="skipped",
                         message=f"Skipped {relative}: {reason}.")
                 _sleep(0.8)
@@ -590,7 +618,10 @@ def _run_queue(workspace_root, queue_path, keyboard, mouse, start_delay_ms, focu
                 store.set_skipped(file_id, skipped_total)
                 remaining["seconds"] = max(
                     0.0, remaining["seconds"] - float(estimate.get("total_seconds", 0) or 0))
+                remaining["lines"] = max(0, remaining["lines"] - file_lines_remaining)
                 _update(queue_eta_seconds=round(remaining["seconds"]),
+                        queue_lines_remaining=remaining["lines"],
+                        queue_file_lines_remaining=0,
                         queue_file_status="skipped", skipped=skipped_total,
                         last_skip=last_skip,
                         message=f"Skipped {relative}: only unsupported characters.")
@@ -611,7 +642,10 @@ def _run_queue(workspace_root, queue_path, keyboard, mouse, start_delay_ms, focu
                     store.set_skipped(file_id, skipped_total)
                     remaining["seconds"] = max(
                         0.0, remaining["seconds"] - float(estimate.get("total_seconds", 0) or 0))
+                    remaining["lines"] = max(0, remaining["lines"] - file_lines_remaining)
                     _update(queue_eta_seconds=round(remaining["seconds"]),
+                            queue_lines_remaining=remaining["lines"],
+                            queue_file_lines_remaining=0,
                             queue_file_status="done", message=f"Skipped {relative}: already done.")
                     current_file = {"id": None, "started": None}
                     continue
@@ -634,6 +668,12 @@ def _run_queue(workspace_root, queue_path, keyboard, mouse, start_delay_ms, focu
             if fresh:
                 target.write_text("", encoding="utf-8")
                 store.set_progress(file_id, digest, 0, len(units))
+                if line_state["remaining"] < file_lines:
+                    remaining["lines"] += file_lines - line_state["remaining"]
+                    line_state["remaining"] = file_lines
+                    file_lines_remaining = file_lines
+                    _update(queue_lines_remaining=remaining["lines"],
+                            queue_file_lines_remaining=file_lines)
 
             store.set_status(file_id, "typing")
             store.set_skipped(file_id, skipped_total)
@@ -686,17 +726,29 @@ def _run_queue(workspace_root, queue_path, keyboard, mouse, start_delay_ms, focu
                     current=index, total=len(units),
                     queue_eta_seconds=round(remaining["seconds"]
                                             - typing_estimate * (index / max(1, len(units)))),
+                    queue_file_lines_remaining=line_state["remaining"],
+                    queue_lines_remaining=remaining["lines"],
                     message=f"Typing {relative}")
 
             def on_progress(done, _id=file_id, _digest=digest, _units=len(units),
-                            _typer=typer, _typing=typing_estimate, _loaded=loaded):
+                            _typer=typer, _typing=typing_estimate, _loaded=loaded,
+                            _unit_lines=info.get("unit_lines") or [],
+                            _file_lines=file_lines, _line_state=line_state):
                 ratio = done / float(max(1, _units))
                 store.set_progress(_id, _digest, done, _units)
+                done_units = max(0, min(len(_unit_lines), int(done or 0)))
+                file_left = max(0, _file_lines - sum(_unit_lines[:done_units]))
+                delta = _line_state["remaining"] - file_left
+                if delta > 0:
+                    remaining["lines"] = max(0, remaining["lines"] - delta)
+                _line_state["remaining"] = file_left
                 total_skips = _loaded.skipped_total + _typer.skips
                 last_skip = next(iter(_loaded.skipped), "") or _typer.last_skip
                 _update(current=done, corrections=_typer.corrections,
                         mistakes=_typer.mistakes, words=_typer.words,
                         skipped=total_skips, last_skip=last_skip,
+                        queue_file_lines_remaining=file_left,
+                        queue_lines_remaining=remaining["lines"],
                         queue_eta_seconds=round(
                             max(0.0, remaining["seconds"] - _typing * ratio)))
 
@@ -715,9 +767,13 @@ def _run_queue(workspace_root, queue_path, keyboard, mouse, start_delay_ms, focu
             store.set_skipped(file_id, total_skips)
             current_file = {"id": None, "started": None}
             remaining["seconds"] = max(0.0, remaining["seconds"] - typing_estimate)
+            remaining["lines"] = max(0, remaining["lines"] - line_state["remaining"])
+            line_state["remaining"] = 0
             _update(current=len(units), total=len(units), corrections=typer.corrections,
                     mistakes=typer.mistakes, words=typer.words,
                     skipped=total_skips, queue_file_status="done",
+                    queue_file_lines_remaining=0,
+                    queue_lines_remaining=remaining["lines"],
                     queue_eta_seconds=round(remaining["seconds"]),
                     message=f"Finished {relative}")
 
@@ -756,7 +812,8 @@ def _run_queue(workspace_root, queue_path, keyboard, mouse, start_delay_ms, focu
 
         _update(running=False, paused=False, phase="done", message="Queue complete",
                 finished_at=time.time(), percent=100, queue_file_status="done",
-                queue_eta_seconds=0, pause_kind="", pause_remaining=0)
+                queue_eta_seconds=0, queue_lines_remaining=0,
+                queue_file_lines_remaining=0, pause_kind="", pause_remaining=0)
     except _Stopped:
         if current_file.get("id"):
             store.set_status(current_file["id"], "pending")
