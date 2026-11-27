@@ -7,6 +7,10 @@ by its average. The result is a stable number that can be shown before a run
 and refreshed whenever the queue or the settings change.
 """
 
+# Keep annotations lazy so the built-in ``list[int]`` form below still imports
+# on Python 3.8, which the rest of the project supports.
+from __future__ import annotations
+
 import copy
 import dataclasses
 import hashlib

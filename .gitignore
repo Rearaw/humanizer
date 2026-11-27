@@ -3,6 +3,9 @@
 __pycache__/
 *.py[cod]
 
+# Pytest scratch directory (kept out of the user temp folder on Windows)
+.pytest_tmp/
+
 # Driver binaries and installer
 Interception/
 
