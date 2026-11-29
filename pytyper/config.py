@@ -5,9 +5,7 @@ from dataclasses import asdict, dataclass, fields
 
 @dataclass
 class Config:
-    BASE_CHAR_DELAY_MS: int = 65
-    MIN_CHAR_DELAY_MS: int = 30
-    MAX_CHAR_DELAY_MS: int = 180
+    TYPING_WPM: int = 60
     THINK_PAUSE_MIN_MS: int = 250
     THINK_PAUSE_MAX_MS: int = 1100
     THINK_EVERY_MIN_WORDS: int = 4
@@ -62,12 +60,25 @@ cfg = Config()
 loaded_path = ""
 
 
+def _migrate_legacy_delay(data: dict):
+    """Turn the old millisecond speed setting into an equivalent WPM value."""
+    if not isinstance(data, dict) or "TYPING_WPM" in data:
+        return
+    try:
+        base = float(data.get("BASE_CHAR_DELAY_MS"))
+    except (TypeError, ValueError):
+        return
+    if base > 0:
+        data["TYPING_WPM"] = max(20, min(200, int(round(12000.0 / base))))
+
+
 def load_config(path: str) -> Config:
     global cfg, loaded_path
     c = Config()
     if path and os.path.exists(path):
         with open(path, "r", encoding="utf-8") as f:
             data = json.load(f)
+        _migrate_legacy_delay(data)
         for fld in fields(Config):
             if fld.name in data:
                 current = getattr(c, fld.name)

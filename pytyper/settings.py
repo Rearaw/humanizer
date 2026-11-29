@@ -4,14 +4,18 @@ from . import config
 
 _ENTRIES = [
     {
-        "key": "BASE_CHAR_DELAY_MS",
+        "key": "TYPING_WPM",
         "group": "basic",
         "label": "Typing speed",
-        "help": "Average delay between characters. Higher is slower and looks more human.",
-        "unit": "ms",
-        "min": 10,
-        "max": 400,
-        "step": 5,
+        "help": "Clean typing speed in words per minute (five characters count as one word). "
+                "Ergonomic timing varies individual keys around this average; drunken "
+                "typos, thinking pauses and block pauses lower the effective speed shown "
+                "in the Ergonomics tab.",
+        "unit": "WPM",
+        "min": 20,
+        "max": 200,
+        "step": 1,
+        "recommended": 60,
     },
     {
         "key": "THINK_PAUSE_MIN_MS",
@@ -109,26 +113,6 @@ _ENTRIES = [
             {"value": "off", "label": "Leave as is"},
         ],
         "recommended": "fullscreen",
-    },
-    {
-        "key": "MIN_CHAR_DELAY_MS",
-        "group": "advanced",
-        "label": "Fastest character delay",
-        "help": "Lower bound for the per-character delay.",
-        "unit": "ms",
-        "min": 5,
-        "max": 500,
-        "step": 1,
-    },
-    {
-        "key": "MAX_CHAR_DELAY_MS",
-        "group": "advanced",
-        "label": "Slowest character delay",
-        "help": "Upper bound for the per-character delay.",
-        "unit": "ms",
-        "min": 20,
-        "max": 1000,
-        "step": 5,
     },
     {
         "key": "THINK_EVERY_MIN_WORDS",
@@ -393,7 +377,7 @@ _ENTRIES = [
         "key": "ERGONOMICS_STRENGTH_PERCENT",
         "group": "ergonomics",
         "label": "Ergonomic strength",
-        "help": "Scales all ergonomic effects at once. 0 keeps the base rhythm, "
+        "help": "Scales all ergonomic effects at once. 0 keeps a flat WPM rhythm, "
                 "200 exaggerates every reach and finger penalty.",
         "unit": "%",
         "min": 0,
@@ -541,9 +525,7 @@ PRESETS = {
         "label": "Natural",
         "hint": "Recommended: balanced speed and human rhythm",
         "values": {
-            "BASE_CHAR_DELAY_MS": 65,
-            "MIN_CHAR_DELAY_MS": 30,
-            "MAX_CHAR_DELAY_MS": 180,
+            "TYPING_WPM": 60,
             "THINK_PAUSE_MIN_MS": 250,
             "THINK_PAUSE_MAX_MS": 1100,
             "THINK_EVERY_MIN_WORDS": 4,
@@ -597,9 +579,7 @@ PRESETS = {
         "label": "Fast",
         "hint": "Quick runs: less realistic, finishes sooner",
         "values": {
-            "BASE_CHAR_DELAY_MS": 35,
-            "MIN_CHAR_DELAY_MS": 20,
-            "MAX_CHAR_DELAY_MS": 110,
+            "TYPING_WPM": 90,
             "THINK_PAUSE_MIN_MS": 150,
             "THINK_PAUSE_MAX_MS": 600,
             "THINK_EVERY_MIN_WORDS": 6,
@@ -622,9 +602,7 @@ PRESETS = {
         "label": "Careful",
         "hint": "Slow and deliberate, closest to a tired human",
         "values": {
-            "BASE_CHAR_DELAY_MS": 95,
-            "MIN_CHAR_DELAY_MS": 45,
-            "MAX_CHAR_DELAY_MS": 240,
+            "TYPING_WPM": 40,
             "THINK_PAUSE_MIN_MS": 400,
             "THINK_PAUSE_MAX_MS": 1600,
             "THINK_EVERY_MIN_WORDS": 3,
@@ -712,7 +690,6 @@ def apply(data: dict) -> list:
         except (TypeError, ValueError):
             warnings.append(f"{key}: invalid value {value!r}, ignored.")
 
-    _fix_pair(warnings, "MIN_CHAR_DELAY_MS", "MAX_CHAR_DELAY_MS")
     _fix_pair(warnings, "THINK_PAUSE_MIN_MS", "THINK_PAUSE_MAX_MS")
     _fix_pair(warnings, "PAUSE_MIN_MS", "PAUSE_MAX_MS")
     _fix_pair(warnings, "THINK_EVERY_MIN_WORDS", "THINK_EVERY_MAX_WORDS")

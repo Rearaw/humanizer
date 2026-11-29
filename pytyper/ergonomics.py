@@ -160,37 +160,22 @@ def _strength(cfg):
     return max(0.0, _value(cfg, "ERGONOMICS_STRENGTH_PERCENT", 100)) / 100.0
 
 
-# A comfortable natural preset has about this much room above the base delay.
-# When a configuration uses a narrower band (for example 200 ms base with a
-# 240 ms ceiling), ergonomic differences are compressed into the available
-# headroom instead of all clamping to the same maximum.
-_UPWARD_REFERENCE_MS = 115.0
-_DOWNWARD_REFERENCE_MS = 35.0
+# The WPM setting describes clean typing speed: five characters are one word.
+# Ergonomic costs are centred around this mean so a target of 60 WPM really
+# produces about 60 WPM of clean typing instead of an arbitrary base delay.
+_WPM_CHARS_PER_WORD = 5.0
+_MS_PER_MINUTE = 60000.0
+_DEFAULT_ERGONOMIC_BIAS_MS = 35.0
+_BIAS_ALPHA = 0.08
+_MIN_KEY_DELAY_MS = 10.0
+_MAX_KEY_DELAY_MS = 3000.0
 
 
-def _fit_to_bounds(base, deviation, cfg):
-    minimum = _value(cfg, "MIN_CHAR_DELAY_MS", 30)
-    maximum = _value(cfg, "MAX_CHAR_DELAY_MS", 180)
-    if maximum < minimum:
-        maximum = minimum
-    if deviation >= 0:
-        room = max(0.0, maximum - base)
-        scale = min(1.0, room / _UPWARD_REFERENCE_MS)
-    else:
-        room = max(0.0, base - minimum)
-        scale = min(1.0, room / _DOWNWARD_REFERENCE_MS)
-    return max(minimum, min(maximum, base + deviation * scale))
-
-
-def _effective_base(base, rate, cfg):
-    """Scale the base delay while reserving some room for ergonomic spread."""
-    minimum = _value(cfg, "MIN_CHAR_DELAY_MS", 30)
-    maximum = _value(cfg, "MAX_CHAR_DELAY_MS", 180)
-    if maximum < minimum:
-        maximum = minimum
-    reserve = min(30.0, 0.25 * max(0.0, maximum - minimum))
-    ceiling = max(minimum, maximum - reserve)
-    return max(minimum, min(ceiling, base * rate))
+def base_delay_ms(cfg=None):
+    """Average milliseconds per key for the configured clean WPM."""
+    cfg = cfg or config.cfg
+    wpm = max(1.0, _value(cfg, "TYPING_WPM", 60))
+    return _MS_PER_MINUTE / (wpm * _WPM_CHARS_PER_WORD)
 
 
 def pair_cost(previous, current, layout=None, cfg=None):
@@ -243,6 +228,9 @@ class Ergonomics:
         self._fatigue = 1.0
         self._words = 0
         self._last_word = None
+        # Running average of the extra hand-travel cost. Subtracting it from
+        # the WPM delay keeps the target speed honest across different text.
+        self._bias_ms = _DEFAULT_ERGONOMIC_BIAS_MS * max(0.0, _strength(config.cfg))
 
     def begin_word(self, word):
         cfg = config.cfg
@@ -262,28 +250,35 @@ class Ergonomics:
         if word:
             self._last_word = word
 
-    def delay(self, previous, current, position=1, word_length=1, jitter=True):
+    def delay(self, previous, current, position=1, word_length=1, jitter=True,
+              learn=True):
         """Delay before pressing `current`; ``None`` means "use legacy timing"."""
         cfg = config.cfg
         if not getattr(cfg, "ERGONOMICS_ENABLED", True):
             return None
 
         strength = _strength(cfg)
-        base = _value(cfg, "BASE_CHAR_DELAY_MS", 65)
+        target = base_delay_ms(cfg)
         planning = min(25.0, max(1, int(word_length)) * 3.0) if position == 1 else 0.0
         within_word = min(10.0, max(1, int(position)) * 1.0)
         speed = 1.0 + (self._word_speed - 1.0) * strength
         fatigue = 1.0 + (self._fatigue - 1.0) * strength
 
-        deviation = planning + within_word + pair_cost(previous, current, self.layout, cfg)
+        deviation = (planning + within_word) * strength + \
+            pair_cost(previous, current, self.layout, cfg)
+        bias = self._bias_ms if strength > 0 else 0.0
+        base = max(_MIN_KEY_DELAY_MS, target - bias)
         rate = speed * fatigue
         if jitter:
             rate *= self._random.uniform(0.88, 1.12)
 
-        effective_base = _effective_base(base, rate, cfg) if strength > 0 else base * rate
-        delay = _fit_to_bounds(effective_base, deviation * rate, cfg)
-        return max(10, int(round(delay)))
+        delay = (base + deviation) * rate
+        if learn and strength > 0:
+            self._bias_ms += _BIAS_ALPHA * (deviation - self._bias_ms)
+        return int(round(max(_MIN_KEY_DELAY_MS,
+                             min(_MAX_KEY_DELAY_MS, delay))))
 
     def estimate(self, previous, current):
         """Deterministic delay for the settings preview (no jitter/variation)."""
-        return self.delay(previous, current, position=2, word_length=6, jitter=False)
+        return self.delay(previous, current, position=2, word_length=6,
+                          jitter=False, learn=False)

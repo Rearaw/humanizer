@@ -121,3 +121,60 @@ def test_unknown_key_from_the_driver_is_counted(monkeypatch):
     assert typist._press("\u00e9", 0) is False
     assert typist.skips == 1
     assert typist.last_skip == "\u00e9"
+
+
+def test_new_line_replaces_editor_auto_indent(monkeypatch):
+    typist, _ = fake_typer(monkeypatch)
+    selected = []
+    monkeypatch.setattr(typist, "_select_current_line",
+                        lambda: selected.append("select"))
+    monkeypatch.setattr(typist, "_sleep_ms", lambda delay: True)
+
+    typist.type_unit("if x:\n    y")
+
+    assert selected == ["select"]
+
+
+def test_line_start_carries_across_units(monkeypatch):
+    typist, _ = fake_typer(monkeypatch)
+    selected = []
+    monkeypatch.setattr(typist, "_select_current_line",
+                        lambda: selected.append("select"))
+    monkeypatch.setattr(typist, "_sleep_ms", lambda delay: True)
+
+    typist.type_unit("if x:\n")
+    assert selected == []
+    typist.type_unit("    y")
+    assert selected == ["select"]
+
+
+def test_new_line_selection_happens_before_the_first_key(monkeypatch):
+    typist, _ = fake_typer(monkeypatch)
+    calls = []
+    monkeypatch.setattr(typist, "_select_current_line",
+                        lambda: calls.append("select"))
+    monkeypatch.setattr(typist, "_press",
+                        lambda key, delay_ms=0: calls.append(key))
+    monkeypatch.setattr(typist, "_sleep_ms", lambda delay: True)
+
+    typist.type_unit("a\nb")
+
+    assert calls == ["a", "\n", "select", "b"]
+
+
+def test_flush_deletes_auto_indent_only_when_the_line_has_content(monkeypatch):
+    typist, _ = fake_typer(monkeypatch)
+    typist.verify_lines = True
+    monkeypatch.setattr(typist, "_guard_ok", lambda: True)
+    pressed = []
+    monkeypatch.setattr(typist, "_press",
+                        lambda key, delay_ms=0: pressed.append(key))
+
+    typist._copy_line = lambda: "    "
+    typist.flush()
+    assert pressed[-1] == "delete"
+
+    pressed.clear()
+    typist._copy_line = lambda: ""
+    typist.flush()
+    assert pressed[-1] == "end"

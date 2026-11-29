@@ -13,6 +13,7 @@ def ergonomic_defaults():
     config.cfg.ERGONOMICS_ENABLED = True
     config.cfg.ERGONOMICS_AUTO_DETECT_LAYOUT = False
     config.cfg.ERGONOMICS_STRENGTH_PERCENT = 100
+    config.cfg.TYPING_WPM = 60
     config.cfg.KEYBOARD_LAYOUT = "qwerty"
     config.cfg.KEY_TRAVEL_MS_PER_UNIT = 9
     config.cfg.SAME_FINGER_PENALTY_MS = 20
@@ -72,36 +73,38 @@ def test_strength_scales_pair_cost():
     assert full == pytest.approx(half * 2)
 
 
-def test_zero_strength_does_not_reserve_ergonomic_headroom():
+def test_zero_strength_is_a_flat_wpm_rhythm():
     config.cfg.ERGONOMICS_STRENGTH_PERCENT = 0
-    config.cfg.BASE_CHAR_DELAY_MS = 240
-    config.cfg.MIN_CHAR_DELAY_MS = 70
-    config.cfg.MAX_CHAR_DELAY_MS = 240
-    assert model().estimate("a", "i") == 240
+    config.cfg.TYPING_WPM = 60
+    assert model().estimate("a", "i") == 200
 
 
-def test_narrow_delay_range_still_keeps_ergonomic_order():
-    config.cfg.BASE_CHAR_DELAY_MS = 200
-    config.cfg.MIN_CHAR_DELAY_MS = 70
-    config.cfg.MAX_CHAR_DELAY_MS = 240
-    typist = model()
-    far = typist.estimate("a", "9")
-    near = typist.estimate("a", "i")
-    assert far > near
-    assert near <= 240 and far <= 240
-    assert typist.estimate("a", "a") < near
+def test_higher_wpm_is_faster():
+    config.cfg.TYPING_WPM = 40
+    slow = model().estimate("a", "i")
+    config.cfg.TYPING_WPM = 100
+    fast = model().estimate("a", "i")
+    assert fast < slow
 
 
-def test_fatigue_does_not_flatten_a_narrow_delay_range():
-    config.cfg.BASE_CHAR_DELAY_MS = 200
-    config.cfg.MIN_CHAR_DELAY_MS = 70
-    config.cfg.MAX_CHAR_DELAY_MS = 240
+def test_ergonomic_order_holds_at_any_wpm():
+    for wpm in (40, 60, 90):
+        config.cfg.TYPING_WPM = wpm
+        typist = model()
+        far = typist.estimate("a", "9")
+        near = typist.estimate("a", "i")
+        repeat = typist.estimate("a", "a")
+        assert far > near > repeat
+
+
+def test_fatigue_slows_typing_but_keeps_ergonomic_order():
+    config.cfg.TYPING_WPM = 60
     typist = model()
     typist._fatigue = 1.2
     far = typist.estimate("a", "9")
     near = typist.estimate("a", "i")
     assert far > near
-    assert far <= 240
+    assert typist.estimate("a", "i") > 200
 
 
 def test_disabled_model_returns_none():

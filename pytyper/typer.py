@@ -11,7 +11,7 @@ except Exception:  # pragma: no cover - older driver builds
 
 from . import clipboard, config, textsafe
 from .drunken import DrunkenTypist
-from .ergonomics import Ergonomics
+from .ergonomics import Ergonomics, base_delay_ms
 
 
 class Typer:
@@ -43,6 +43,10 @@ class Typer:
         self.last_skip = ""
         self._line = ""
         self._last_key = None
+        # The editor may have auto-indented the blank line after Enter. The
+        # next line is selected and replaced by the source text so we keep the
+        # source indentation instead of doubling it.
+        self._line_start = False
 
     def _skip(self, char: str):
         self.skips += 1
@@ -74,16 +78,25 @@ class Typer:
             self._press("end", 0)
 
     def _legacy_char_delay(self, position: int) -> int:
-        cfg = config.cfg
-        delay_ms = cfg.BASE_CHAR_DELAY_MS + position * 6
-        if delay_ms < cfg.MIN_CHAR_DELAY_MS:
-            delay_ms = cfg.MIN_CHAR_DELAY_MS
-        if delay_ms > cfg.MAX_CHAR_DELAY_MS:
-            delay_ms = cfg.MAX_CHAR_DELAY_MS
-        delay_ms += random.randint(-15, 15)
-        if delay_ms < 10:
-            delay_ms = 10
-        return delay_ms
+        """Flat WPM rhythm used when ergonomic timing is disabled."""
+        delay_ms = base_delay_ms(config.cfg)
+        delay_ms *= random.uniform(0.88, 1.12)
+        return max(10, int(round(delay_ms)))
+
+    def _select_current_line(self):
+        """Select the editor's current line so the next key replaces it."""
+        self._press("home", 0)
+        self._press("home", 0)
+        with interception.hold_key("shift"):
+            self._press("end", 0)
+        # Home/End break the physical key chain just like line verification.
+        self._last_key = None
+
+    def _begin_line(self):
+        if not self._line_start:
+            return
+        self._select_current_line()
+        self._line_start = False
 
     def _char_delay(self, char: str, position: int, word_length: int) -> int:
         """Delay after `char`, using hand travel when ergonomics is enabled."""
@@ -139,10 +152,12 @@ class Typer:
                 return
             if ch not in " \n\t":
                 if textsafe.is_supported(ch):
+                    self._begin_line()
                     word += ch
                 else:
                     self._skip(ch)
                 continue
+            self._begin_line()
             if word:
                 self._type_word(word)
                 if controller.is_stopped():
@@ -162,6 +177,7 @@ class Typer:
                 self._verify_line()
                 self._press("\n", self._char_delay("\n", 1, 1))
                 self._last_key = "\n"
+                self._line_start = True
                 if not self._sleep_ms(getattr(cfg, "NEWLINE_DELAY_MS", 50)):
                     return
         if word:
@@ -245,14 +261,10 @@ class Typer:
         self._verify_line()
         if had_pending or not self.verify_lines or not self._guard_ok():
             return
-        # Nothing was typed on the current line, so any whitespace there was
-        # auto-inserted by the editor after the last newline. Delete (not
-        # Backspace) is safe here because nothing follows the cursor.
-        self._press("home", 0)
-        self._press("home", 0)
-        with interception.hold_key("shift"):
-            self._press("end", 0)
-        self._press("delete", 0)
+        # Nothing was typed on the current line, so anything there was
+        # auto-inserted after the last newline. Remove it only when the copy
+        # shows content; an empty selection must not delete the newline.
+        self._clear_auto_line()
 
     def _guard_ok(self) -> bool:
         if self.guard is None:
@@ -282,25 +294,38 @@ class Typer:
             time.sleep(0.03)
         return None
 
+    def _clear_auto_line(self):
+        """Delete auto-indent/auto-complete on a line we have not typed into."""
+        actual = self._copy_line()
+        if actual is None:
+            self._press("end", 0)
+            return
+        if actual:
+            # The Home..End selection is still active, so Delete removes the
+            # editor's insertion without touching the surrounding newlines.
+            self._press("delete", 0)
+        else:
+            self._press("end", 0)
+        self._last_key = None
+
     def _clear_line(self):
         self._press("escape", 0)
-        self._press("home", 0)
-        self._press("home", 0)
-        with interception.hold_key("shift"):
-            self._press("end", 0)
-        self._press("backspace", 0)
+        # Reuse the copy check so an already-empty line does not delete the
+        # newline before it; only selectable content is removed.
+        self._clear_auto_line()
         time.sleep(0.05)
 
     def _retype_line(self, expected: str):
         from . import controller
         extra = int(getattr(config.cfg, "VERIFY_RETRY_EXTRA_MS", 100))
+        delay = int(round(base_delay_ms(config.cfg))) + extra
         for ch in expected:
             if controller.is_stopped():
                 return
             if not textsafe.is_supported(ch):
                 self._skip(ch)
                 continue
-            if self._press(ch, config.cfg.BASE_CHAR_DELAY_MS + extra):
+            if self._press(ch, delay):
                 self._last_key = ch
 
     def _report(self, expected: str, actual: str):

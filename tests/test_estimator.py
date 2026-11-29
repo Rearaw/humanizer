@@ -17,9 +17,7 @@ def stable_config(monkeypatch):
     monkeypatch.setattr(config.cfg, "THINK_PAUSE_MIN_MS", 0)
     monkeypatch.setattr(config.cfg, "THINK_PAUSE_MAX_MS", 0)
     monkeypatch.setattr(config.cfg, "NEWLINE_DELAY_MS", 0)
-    monkeypatch.setattr(config.cfg, "BASE_CHAR_DELAY_MS", 50)
-    monkeypatch.setattr(config.cfg, "MIN_CHAR_DELAY_MS", 10)
-    monkeypatch.setattr(config.cfg, "MAX_CHAR_DELAY_MS", 200)
+    monkeypatch.setattr(config.cfg, "TYPING_WPM", 60)
     monkeypatch.setattr(config.cfg, "WORD_SPEED_VARIATION_PERCENT", 0)
     monkeypatch.setattr(config.cfg, "FATIGUE_PERCENT_PER_1000_WORDS", 0)
     monkeypatch.setattr(config.cfg, "NORMALIZE_UNICODE", True)
@@ -61,6 +59,29 @@ def test_estimate_counts_lines_per_unit():
     assert result.units == 3
     assert result.unit_lines == [1, 1, 1]
     assert "unit_lines" not in result.as_dict()
+
+
+def test_estimate_does_not_retype_word_prefixes():
+    text = "one two three\n"
+    result = estimator.estimate_text(text)
+    assert result.characters == len(text)
+    assert result.words == 3
+
+
+def test_wpm_target_is_the_average_clean_speed():
+    text = ("def add(a, b):\n    return a + b\n\n" * 40)
+    result = estimator.estimate_text(text)
+    assert result.typing_wpm == pytest.approx(60.0, rel=0.02)
+    assert result.effective_wpm > 0
+
+
+def test_drunken_typos_lower_the_effective_wpm(monkeypatch):
+    monkeypatch.setattr(config.cfg, "DRUNKEN_ENABLED", True)
+    monkeypatch.setattr(config.cfg, "DRUNKEN_LEVEL", "high")
+    text = ("def add(a, b):\n    return a + b\n\n" * 40)
+    result = estimator.estimate_text(text)
+    assert result.drunken_seconds > 0
+    assert result.typing_wpm < result.target_wpm
 
 
 def test_queue_totals_and_pause_placement(tmp_path):

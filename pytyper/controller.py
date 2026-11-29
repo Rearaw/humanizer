@@ -654,6 +654,7 @@ def _run_queue(workspace_root, queue_path, keyboard, mouse, start_delay_ms, focu
                     fresh = False
 
             target = vscode.retype_file_for(source, workspace_root)
+            expected = ""
             if not fresh:
                 expected = _typed_prefix(units, index)
                 if _mirror_matches(target, units, index):
@@ -720,6 +721,10 @@ def _run_queue(workspace_root, queue_path, keyboard, mouse, start_delay_ms, focu
                 typer.goto_home()
             else:
                 typer.goto_end()
+                # If the saved prefix ends on a newline, the editor may have
+                # auto-indented the blank line. Mark it so the next key replaces
+                # that indentation with the source's own indentation.
+                typer._line_start = expected.endswith("\n")
             _sleep(0.3)
 
             _update(phase="typing", queue_file_status="typing",

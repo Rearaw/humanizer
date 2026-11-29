@@ -1482,6 +1482,8 @@ function renderSettings() {
     const panel = document.createElement("div");
     panel.className = "ergo-note";
     panel.innerHTML =
+      '<div class="field-top"><span>Typing speed</span><span class="rec" id="ergo-wpm">—</span></div>' +
+      '<p class="help" id="ergo-wpm-help"></p>' +
       '<div class="field-top"><span>Physical layout</span><span class="rec" id="ergo-layout">—</span></div>' +
       '<p class="help" id="ergo-layout-help"></p>' +
       '<p class="help">Estimated pause before each key, including reach, same-finger effort, ' +
@@ -1550,6 +1552,16 @@ async function loadErgonomicsPreview() {
   if (!layoutEl) return;
   try {
     const data = await api("/api/ergonomics/preview", {});
+    const wpm = data.wpm || {};
+    const target = Number(wpm.target || 0);
+    const typing = Number(wpm.typing || 0);
+    const effectiveWpm = Number(wpm.effective || 0);
+    $("ergo-wpm").textContent = target ? target.toFixed(0) + " WPM target" : "—";
+    $("ergo-wpm-help").textContent =
+      "Estimated " + (typing ? typing.toFixed(1) : "—") +
+      " WPM while typing (drunken typos included) and " +
+      (effectiveWpm ? effectiveWpm.toFixed(1) : "—") +
+      " WPM overall (thinking, block pauses and verification included).";
     const layout = data.layout || {};
     const detected = layout.detected ? layout.detected.toUpperCase() : "";
     const configured = (layout.configured || "dvorak").toUpperCase();
@@ -2644,11 +2656,22 @@ def api_ergonomics_preview():
             "label": f"{_key_label(previous)} → {_key_label(current)}",
             "ms": model.estimate(previous, current),
         })
+
+    # A small representative sample makes the WPM effect visible, including
+    # the extra time from drunken corrections and the usual code pauses.
+    sample = ("def add(a, b):\n    result = a + b\n    return result\n\n" * 4)
+    speed = estimator.estimate_text(sample, verify=False)
     return jsonify({
         "ok": True,
         "layout": report,
         "enabled": bool(getattr(config.cfg, "ERGONOMICS_ENABLED", True)),
         "pairs": rows,
+        "wpm": {
+            "target": round(speed.target_wpm, 1),
+            "typing": round(speed.typing_wpm, 1),
+            "effective": round(speed.effective_wpm, 1),
+            "drunken": bool(getattr(config.cfg, "DRUNKEN_ENABLED", True)),
+        },
     })
 
 

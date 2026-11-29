@@ -66,6 +66,9 @@ class TextEstimate:
     units: int = 0
     skipped: int = 0
     normalized: int = 0
+    target_wpm: float = 0.0
+    typing_wpm: float = 0.0
+    effective_wpm: float = 0.0
     # Internal helpers for mapping saved block progress back to lines. They are
     # deliberately left out of the public breakdown.
     unit_lines: list[int] = field(default_factory=list)
@@ -78,6 +81,8 @@ class TextEstimate:
         for key, value in data.items():
             if key.endswith("_seconds") or key == "seconds":
                 data[key] = round(max(0.0, value), 3)
+            elif key.endswith("_wpm"):
+                data[key] = round(max(0.0, value), 1)
         return data
 
 
@@ -113,11 +118,8 @@ def _think_seconds(words: int, cfg) -> float:
 
 
 def _legacy_delay(position: int, cfg) -> float:
-    """The flat character delay used when ergonomic timing is disabled."""
-    delay = _value(cfg, "BASE_CHAR_DELAY_MS", 65) + max(0, int(position)) * 6
-    delay = max(_value(cfg, "MIN_CHAR_DELAY_MS", 30), delay)
-    delay = min(_value(cfg, "MAX_CHAR_DELAY_MS", 180), delay)
-    return max(10.0, delay)
+    """The flat WPM rhythm used when ergonomic timing is disabled."""
+    return max(10.0, ergonomics.base_delay_ms(cfg))
 
 
 def estimate_text(text: str, cfg=None, layout=None, verify: bool = False,
@@ -129,7 +131,8 @@ def estimate_text(text: str, cfg=None, layout=None, verify: bool = False,
     sanitized = textsafe.sanitize(text or "", normalize=normalize)
     clean = sanitized.text
     result = TextEstimate(skipped=sanitized.skipped_total,
-                          normalized=sanitized.normalized_total)
+                          normalized=sanitized.normalized_total,
+                          target_wpm=max(1.0, _value(cfg, "TYPING_WPM", 60)))
     if not clean:
         return result
 
@@ -140,7 +143,7 @@ def estimate_text(text: str, cfg=None, layout=None, verify: bool = False,
     typist = DrunkenTypist(rng=MeanRandom()) \
         if bool(getattr(cfg, "DRUNKEN_ENABLED", True)) else None
 
-    base_delay = max(1.0, _value(cfg, "BASE_CHAR_DELAY_MS", 65))
+    base_delay = max(1.0, ergonomics.base_delay_ms(cfg))
     retype_extra = max(0.0, _value(cfg, "DRUNKEN_RETYPE_EXTRA_MS", 45))
     notice = max(0.0, _value(cfg, "DRUNKEN_PAUSE_MS", 350))
     newline_delay = max(0.0, _value(cfg, "NEWLINE_DELAY_MS", 50))
@@ -161,23 +164,25 @@ def estimate_text(text: str, cfg=None, layout=None, verify: bool = False,
         word = ""
 
         def flush_word():
-            nonlocal typing_ms, words, keys, previous
+            nonlocal typing_ms, words, keys, previous, word
             if not word:
                 return
-            model.begin_word(word)
-            for position, char in enumerate(word, start=1):
-                typing_ms += char_delay(previous, char, position, len(word))
+            current = word
+            word = ""
+            model.begin_word(current)
+            for position, char in enumerate(current, start=1):
+                typing_ms += char_delay(previous, char, position, len(current))
                 previous = char
                 keys += 1
-            model.end_word(word)
+            model.end_word(current)
             words += 1
 
             if typist is not None:
-                chance = max(0.0, typist.chance(word))
+                chance = max(0.0, typist.chance(current))
                 if chance:
                     average_key = model.estimate(previous, previous) or base_delay
                     # wrong word + backspaces + correct retype
-                    extra_ms = notice + average_key * (2 * len(word)) + retype_extra * len(word)
+                    extra_ms = notice + average_key * (2 * len(current)) + retype_extra * len(current)
                     result.drunken_seconds += chance * extra_ms / 1000.0
 
         for char in unit:
@@ -217,6 +222,13 @@ def estimate_text(text: str, cfg=None, layout=None, verify: bool = False,
     result.seconds = max(0.0, result.typing_seconds + result.thinking_seconds
                          + result.block_pause_seconds + result.verify_seconds
                          + result.drunken_seconds)
+    if result.characters:
+        words = result.characters / 5.0
+        typed_seconds = result.typing_seconds + result.drunken_seconds
+        if typed_seconds > 0:
+            result.typing_wpm = words / (typed_seconds / 60.0)
+        if result.seconds > 0:
+            result.effective_wpm = words / (result.seconds / 60.0)
     return result
 
 
