@@ -115,6 +115,31 @@ _ENTRIES = [
         "recommended": "fullscreen",
     },
     {
+        "key": "VSCODE_RETRY_ATTEMPTS",
+        "group": "advanced",
+        "label": "Window retry attempts",
+        "help": "How many times to look for the VS Code window before stopping. "
+                "The first try is immediate; later tries wait for the retry delay.",
+        "unit": "tries",
+        "min": 1,
+        "max": 5,
+        "step": 1,
+        "recommended": 2,
+    },
+    {
+        "key": "VSCODE_RETRY_DELAY_MS",
+        "group": "advanced",
+        "label": "Window retry wait",
+        "help": "How long to wait before looking for a missing VS Code window again. "
+                "You can open VS Code during this pause; Pause and Stop still work.",
+        "unit": "min",
+        "scale": 60000,
+        "min": 0,
+        "max": 900000,
+        "step": 30000,
+        "recommended": 180000,
+    },
+    {
         "key": "THINK_EVERY_MIN_WORDS",
         "group": "advanced",
         "label": "Words between thoughts (min)",
@@ -573,6 +598,8 @@ PRESETS = {
             "UNIT_FALLBACK_LINES": 20,
             "START_DELAY_MS": 5000,
             "VSCODE_WINDOW_MODE": "fullscreen",
+            "VSCODE_RETRY_ATTEMPTS": 2,
+            "VSCODE_RETRY_DELAY_MS": 180000,
         },
     },
     "fast": {
@@ -596,6 +623,8 @@ PRESETS = {
             "UNIT_FALLBACK_LINES": 20,
             "START_DELAY_MS": 4000,
             "VSCODE_WINDOW_MODE": "fullscreen",
+            "VSCODE_RETRY_ATTEMPTS": 2,
+            "VSCODE_RETRY_DELAY_MS": 180000,
         },
     },
     "careful": {
@@ -619,6 +648,8 @@ PRESETS = {
             "UNIT_FALLBACK_LINES": 20,
             "START_DELAY_MS": 6000,
             "VSCODE_WINDOW_MODE": "fullscreen",
+            "VSCODE_RETRY_ATTEMPTS": 2,
+            "VSCODE_RETRY_DELAY_MS": 180000,
         },
     },
 }

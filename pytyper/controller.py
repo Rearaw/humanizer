@@ -55,6 +55,8 @@ status = {
     "queue_file_status": "",
     "queue_file_lines": 0,
     "queue_file_lines_remaining": 0,
+    "queue_segment_index": 0,
+    "queue_segment_total": 0,
     "queue_lines_total": 0,
     "queue_lines_remaining": 0,
     "queue_estimate_seconds": 0,
@@ -210,6 +212,36 @@ def _wait_interval(seconds, kind, message_fn, on_tick=None):
     _update(pause_kind="", pause_remaining=0)
 
 
+def _focus_with_retry(target, timeout: float = 6.0, label: str = "") -> int:
+    """Find the VS Code window, retrying after the configured wait."""
+    hwnd = vscode.focus(target, timeout=timeout)
+    if hwnd:
+        return hwnd
+
+    try:
+        attempts = max(1, int(getattr(config.cfg, "VSCODE_RETRY_ATTEMPTS", 2) or 1))
+    except (TypeError, ValueError):
+        attempts = 1
+    try:
+        delay_seconds = max(
+            0.0, float(getattr(config.cfg, "VSCODE_RETRY_DELAY_MS", 180000) or 0) / 1000.0)
+    except (TypeError, ValueError):
+        delay_seconds = 180.0
+
+    text = f" for {label}" if label else ""
+    for _attempt in range(1, attempts):
+        if delay_seconds > 0:
+            _wait_interval(
+                delay_seconds, "window-retry",
+                lambda shown, suffix=text: (
+                    f"VS Code window{suffix} not found - retrying in "
+                    f"{_fmt_duration(shown)}"))
+        hwnd = vscode.focus(target, timeout=timeout)
+        if hwnd:
+            return hwnd
+    return 0
+
+
 def _unit_pause_ms(size: int) -> int:
     cfg = config.cfg
     pause_ms = cfg.PAUSE_MIN_MS + int(
@@ -219,9 +251,13 @@ def _unit_pause_ms(size: int) -> int:
     return pause_ms
 
 
-def _type_units(typer, units, start_index, on_progress):
+def _type_units(typer, units, start_index, on_progress, end_index=None):
     """Type parser units and run the human block pause after each one."""
-    for i in range(start_index, len(units)):
+    if end_index is None:
+        stop = len(units)
+    else:
+        stop = max(start_index, min(len(units), int(end_index)))
+    for i in range(start_index, stop):
         if is_stopped():
             raise _Stopped
         wait_while_paused()
@@ -255,7 +291,8 @@ def _reset_status(mode: str, message: str):
             queue_session_index=0, queue_session_total=0, queue_session_name="",
             queue_file_index=0, queue_file_total=0, queue_file_name="",
             queue_file_status="", queue_file_lines=0,
-            queue_file_lines_remaining=0, queue_lines_total=0,
+            queue_file_lines_remaining=0, queue_segment_index=0,
+            queue_segment_total=0, queue_lines_total=0,
             queue_lines_remaining=0, queue_estimate_seconds=0,
             queue_eta_seconds=0, pause_kind="", pause_remaining=0)
 
@@ -312,12 +349,13 @@ def _run(source_path, state_path, keyboard, mouse, start_delay_ms, focus_vscode,
         _countdown(delay_ms / 1000.0)
 
         if focus_vscode and vscode.status()["installed"]:
-            hwnd = vscode.focus(window_target, timeout=2.0)
+            name = Path(window_target).name or "this file"
+            hwnd = _focus_with_retry(window_target, timeout=2.0, label=name)
             window_hwnd = hwnd or window_hwnd
             if not window_hwnd:
                 raise RuntimeError(
                     "Could not find the VS Code window for "
-                    f"{Path(window_target).name or 'this file'}. "
+                    f"{name} after retrying. "
                     "Use 'Open in VS Code' first, then start typing again.")
             if hwnd:
                 time.sleep(0.5)
@@ -408,6 +446,17 @@ def _pause_range(low, high):
     return low, high
 
 
+def _segment_break_range(entry, index):
+    breaks = entry.get("segment_breaks")
+    item = breaks[index] if isinstance(breaks, list) and index < len(breaks) else {}
+    item = item if isinstance(item, dict) else {}
+    low = item.get("break_min_ms", item.get("min_ms"))
+    high = item.get("break_max_ms", item.get("max_ms"))
+    return _pause_range(
+        low if low is not None else queue_module.DEFAULT_SEGMENT_BREAK_MIN_MS,
+        high if high is not None else queue_module.DEFAULT_SEGMENT_BREAK_MAX_MS)
+
+
 def _prepare_queue_entries(entries, estimates, workspace_root, store):
     """Drop missing/empty/untypeable files and recompute session boundaries.
 
@@ -488,6 +537,7 @@ def _prepare_queue_entries(entries, estimates, workspace_root, store):
                 float(estimate.get("typing_seconds", 0) or 0)
                 + float(estimate.get("pause_seconds", 0) or 0)
                 + float(estimate.get("break_seconds", 0) or 0)
+                + float(estimate.get("segment_seconds", 0) or 0)
             )
 
     return usable
@@ -580,6 +630,7 @@ def _run_queue(workspace_root, queue_path, keyboard, mouse, start_delay_ms, focu
                 queue_file_total=info["file_total"],
                 queue_file_name=relative, target=relative,
                 queue_file_status="typing", current=0, total=0, percent=0,
+                queue_segment_index=0, queue_segment_total=0,
                 queue_file_lines=file_lines,
                 queue_file_lines_remaining=file_lines_remaining,
                 queue_lines_remaining=remaining["lines"],
@@ -602,6 +653,7 @@ def _run_queue(workspace_root, queue_path, keyboard, mouse, start_delay_ms, focu
                 _update(queue_eta_seconds=round(remaining["seconds"]),
                         queue_lines_remaining=remaining["lines"],
                         queue_file_lines_remaining=0,
+                        queue_segment_index=0, queue_segment_total=0,
                         queue_file_status="skipped",
                         message=f"Skipped {relative}: {reason}.")
                 _sleep(0.8)
@@ -622,6 +674,7 @@ def _run_queue(workspace_root, queue_path, keyboard, mouse, start_delay_ms, focu
                 _update(queue_eta_seconds=round(remaining["seconds"]),
                         queue_lines_remaining=remaining["lines"],
                         queue_file_lines_remaining=0,
+                        queue_segment_index=0, queue_segment_total=0,
                         queue_file_status="skipped", skipped=skipped_total,
                         last_skip=last_skip,
                         message=f"Skipped {relative}: only unsupported characters.")
@@ -631,6 +684,11 @@ def _run_queue(workspace_root, queue_path, keyboard, mouse, start_delay_ms, focu
 
             units = info.get("units") or CodeParser.parse(text)
             digest = info.get("digest") or simple_hash(text)
+            segment_ends = estimate.get("segment_ends") or []
+            if not segment_ends:
+                segment_ends = estimator.segment_ends(
+                    [1.0] * len(units), entry.get("segment_count") or 1)
+            segment_total = len(segment_ends)
 
             index = 0
             fresh = True
@@ -646,6 +704,7 @@ def _run_queue(workspace_root, queue_path, keyboard, mouse, start_delay_ms, focu
                     _update(queue_eta_seconds=round(remaining["seconds"]),
                             queue_lines_remaining=remaining["lines"],
                             queue_file_lines_remaining=0,
+                            queue_segment_index=0, queue_segment_total=0,
                             queue_file_status="done", message=f"Skipped {relative}: already done.")
                     current_file = {"id": None, "started": None}
                     continue
@@ -675,6 +734,16 @@ def _run_queue(workspace_root, queue_path, keyboard, mouse, start_delay_ms, focu
                     file_lines_remaining = file_lines
                     _update(queue_lines_remaining=remaining["lines"],
                             queue_file_lines_remaining=file_lines)
+            else:
+                # Segments before the saved position are already behind us.
+                # Remove their break estimates so the live ETA does not keep
+                # time for breaks that will not run again.
+                completed_segments = sum(1 for end in segment_ends if end <= index)
+                for segment_number in range(
+                        1, min(completed_segments, segment_total - 1) + 1):
+                    low, high = _segment_break_range(entry, segment_number - 1)
+                    remaining["seconds"] = max(
+                        0.0, remaining["seconds"] - (low + high) / 2000.0)
 
             store.set_status(file_id, "typing")
             store.set_skipped(file_id, skipped_total)
@@ -694,13 +763,13 @@ def _run_queue(workspace_root, queue_path, keyboard, mouse, start_delay_ms, focu
                         if start_delay_ms is None else start_delay_ms
                     _countdown(delay_ms / 1000.0)
 
-                hwnd = vscode.focus(str(target), timeout=6.0)
+                hwnd = _focus_with_retry(str(target), timeout=6.0, label=relative)
                 if not hwnd:
                     raise RuntimeError(
-                        f"Could not find the VS Code window for {relative}. "
+                        f"Could not find the VS Code window for {relative} after retrying. "
                         "Open it once with 'Open in VS Code', then start the queue again.")
                 window_hwnd = hwnd
-                _update(message=f"Focusing {relative}")
+                _update(phase="starting", message=f"Focusing {relative}")
                 _sleep(0.8)
                 vscode.apply_window_mode(
                     getattr(config.cfg, "VSCODE_WINDOW_MODE", "fullscreen"), str(target))
@@ -727,13 +796,19 @@ def _run_queue(workspace_root, queue_path, keyboard, mouse, start_delay_ms, focu
                 typer._line_start = expected.endswith("\n")
             _sleep(0.3)
 
+            current_segment = next(
+                (number for number, end in enumerate(segment_ends, start=1)
+                 if index < end), segment_total or 1)
             _update(phase="typing", queue_file_status="typing",
                     current=index, total=len(units),
+                    queue_segment_index=current_segment,
+                    queue_segment_total=segment_total,
                     queue_eta_seconds=round(remaining["seconds"]
                                             - typing_estimate * (index / max(1, len(units)))),
                     queue_file_lines_remaining=line_state["remaining"],
                     queue_lines_remaining=remaining["lines"],
-                    message=f"Typing {relative}")
+                    message=(f"Typing {relative} (segment {current_segment}/{segment_total})"
+                             if segment_total > 1 else f"Typing {relative}"))
 
             def on_progress(done, _id=file_id, _digest=digest, _units=len(units),
                             _typer=typer, _typing=typing_estimate, _loaded=loaded,
@@ -757,7 +832,46 @@ def _run_queue(workspace_root, queue_path, keyboard, mouse, start_delay_ms, focu
                         queue_eta_seconds=round(
                             max(0.0, remaining["seconds"] - _typing * ratio)))
 
-            _type_units(typer, units, index, on_progress)
+            segment_cursor = index
+            for segment_number, segment_end in enumerate(segment_ends, start=1):
+                if is_stopped():
+                    raise _Stopped
+                if segment_cursor >= segment_end:
+                    continue
+
+                _update(queue_segment_index=segment_number,
+                        queue_segment_total=segment_total,
+                        message=(f"Typing {relative} "
+                                 f"(segment {segment_number}/{segment_total})"
+                                 if segment_total > 1 else f"Typing {relative}"))
+                _type_units(typer, units, segment_cursor, on_progress,
+                            end_index=segment_end)
+                segment_cursor = segment_end
+
+                if segment_end < len(units):
+                    low, high = _segment_break_range(entry, segment_number - 1)
+                    chosen_ms = random.randint(low, high)
+                    pause_estimate = (low + high) / 2000.0
+                    base = max(0.0, remaining["seconds"] - pause_estimate)
+                    label = (f"Segment {segment_number}/{segment_total} break "
+                             f"after {relative}")
+                    _wait_interval(
+                        chosen_ms / 1000.0, "segment-break",
+                        lambda shown, text=label: (
+                            f"{text} - next segment in {_fmt_duration(shown)} "
+                            f"(break {_fmt_duration(low / 1000)}-"
+                            f"{_fmt_duration(high / 1000)})"),
+                        on_tick=lambda shown: _update(
+                            queue_eta_seconds=round(base + shown)))
+                    remaining["seconds"] = max(
+                        0.0, remaining["seconds"] - pause_estimate)
+                    _update(phase="typing",
+                            queue_eta_seconds=round(remaining["seconds"]),
+                            message=(f"Typing {relative} "
+                                     f"(segment {segment_number + 1}/{segment_total})"
+                                     if segment_number < segment_total
+                                     else f"Typing {relative}"))
+
             if is_stopped():
                 raise _Stopped
             typer.flush()
@@ -777,6 +891,8 @@ def _run_queue(workspace_root, queue_path, keyboard, mouse, start_delay_ms, focu
             _update(current=len(units), total=len(units), corrections=typer.corrections,
                     mistakes=typer.mistakes, words=typer.words,
                     skipped=total_skips, queue_file_status="done",
+                    queue_segment_index=segment_total,
+                    queue_segment_total=segment_total,
                     queue_file_lines_remaining=0,
                     queue_lines_remaining=remaining["lines"],
                     queue_eta_seconds=round(remaining["seconds"]),

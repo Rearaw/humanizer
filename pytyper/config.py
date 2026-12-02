@@ -54,6 +54,8 @@ class Config:
     SOURCE_PATH: str = ""
     START_DELAY_MS: int = 5000
     VSCODE_WINDOW_MODE: str = "fullscreen"
+    VSCODE_RETRY_ATTEMPTS: int = 2
+    VSCODE_RETRY_DELAY_MS: int = 180000
 
 
 cfg = Config()

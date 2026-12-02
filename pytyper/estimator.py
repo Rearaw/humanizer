@@ -15,10 +15,11 @@ import copy
 import dataclasses
 import hashlib
 import threading
+from bisect import bisect_left
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
-from . import config, ergonomics, textsafe
+from . import config, ergonomics, queue as queue_module, textsafe
 from .drunken import DrunkenTypist
 from .ergonomics import Ergonomics
 from .parser import CodeParser
@@ -69,14 +70,17 @@ class TextEstimate:
     target_wpm: float = 0.0
     typing_wpm: float = 0.0
     effective_wpm: float = 0.0
-    # Internal helpers for mapping saved block progress back to lines. They are
-    # deliberately left out of the public breakdown.
+    # Internal helpers for mapping saved block progress back to lines and for
+    # splitting a file into equal typing-time segments. They are deliberately
+    # left out of the public breakdown.
     unit_lines: list[int] = field(default_factory=list)
+    unit_typing_seconds: list[float] = field(default_factory=list)
     digest: str = ""
 
     def as_dict(self) -> dict:
         data = asdict(self)
         data.pop("unit_lines", None)
+        data.pop("unit_typing_seconds", None)
         data.pop("digest", None)
         for key, value in data.items():
             if key.endswith("_seconds") or key == "seconds":
@@ -161,6 +165,7 @@ def estimate_text(text: str, cfg=None, layout=None, verify: bool = False,
         return float(delay)
 
     for unit in units:
+        unit_start_ms = typing_ms
         word = ""
 
         def flush_word():
@@ -208,6 +213,7 @@ def estimate_text(text: str, cfg=None, layout=None, verify: bool = False,
 
         result.units += 1
         result.unit_lines.append(count_lines(unit))
+        result.unit_typing_seconds.append(max(0.0, (typing_ms - unit_start_ms) / 1000.0))
         result.block_pause_seconds += _unit_pause_ms(CodeParser.size_of(unit), cfg) / 1000.0
 
     result.typing_seconds = typing_ms / 1000.0
@@ -319,6 +325,75 @@ def _completed_lines(estimate, entry) -> int:
     return sum(estimate.unit_lines[:index])
 
 
+def segment_ends(weights, segment_count) -> list:
+    """Return exclusive end indexes for equal-typing-time file segments.
+
+    ``weights`` is one duration per parser unit. When the weights are all zero
+    (or missing), units are split evenly by count instead.
+    """
+    weights = [max(0.0, float(weight or 0)) for weight in (weights or [])]
+    total_units = len(weights)
+    if total_units <= 0:
+        return []
+    try:
+        count = max(1, min(int(segment_count or 1), total_units))
+    except (TypeError, ValueError):
+        count = 1
+    if count == 1:
+        return [total_units]
+
+    total = sum(weights)
+    if total <= 0:
+        weights = [1.0] * total_units
+        total = float(total_units)
+
+    cumulative = []
+    running = 0.0
+    for weight in weights:
+        running += weight
+        cumulative.append(running)
+
+    ends = []
+    previous = 0
+    for part in range(1, count):
+        target = total * part / count
+        index = bisect_left(cumulative, target) + 1
+        # Leave at least one unit for each remaining segment.
+        index = max(previous + 1, min(total_units - (count - part), index))
+        ends.append(index)
+        previous = index
+    ends.append(total_units)
+    return ends
+
+
+def _effective_segment_count(entry, estimate) -> int:
+    try:
+        count = max(1, int(entry.get("segment_count") or 1))
+    except (TypeError, ValueError):
+        count = 1
+    if estimate is not None and estimate.units:
+        count = min(count, estimate.units)
+    return count
+
+
+def _segment_break_seconds(entry, segment_count: int) -> float:
+    """Midpoint of every break between the file's actual segments."""
+    if segment_count <= 1:
+        return 0.0
+    raw_breaks = entry.get("segment_breaks")
+    breaks = raw_breaks if isinstance(raw_breaks, list) else []
+    total = 0.0
+    for index in range(segment_count - 1):
+        item = breaks[index] if index < len(breaks) else {}
+        item = item if isinstance(item, dict) else {}
+        low = item.get("break_min_ms", item.get("min_ms"))
+        high = item.get("break_max_ms", item.get("max_ms"))
+        total += _mid_ms(
+            low if low is not None else queue_module.DEFAULT_SEGMENT_BREAK_MIN_MS,
+            high if high is not None else queue_module.DEFAULT_SEGMENT_BREAK_MAX_MS)
+    return total
+
+
 def estimate_queue(queue_data: dict, workspace_root, cfg=None, verify: bool = False) -> dict:
     """Return a copy of ``queue_data`` enriched with per-file estimates."""
     cfg = cfg or config.cfg
@@ -328,16 +403,16 @@ def estimate_queue(queue_data: dict, workspace_root, cfg=None, verify: bool = Fa
     sessions = [session for session in data.get("sessions", []) if session.get("files")]
 
     queue_totals = {"typing_seconds": 0.0, "pause_seconds": 0.0,
-                    "break_seconds": 0.0, "total_seconds": 0.0,
-                    "skipped": 0, "normalized": 0,
+                    "break_seconds": 0.0, "segment_seconds": 0.0,
+                    "total_seconds": 0.0, "skipped": 0, "normalized": 0,
                     "lines": 0, "lines_done": 0, "lines_remaining": 0}
 
     for session_index, session in enumerate(sessions):
         last_session = session_index == len(sessions) - 1
         files = session.get("files", [])
         session_totals = {"typing_seconds": 0.0, "pause_seconds": 0.0,
-                          "break_seconds": 0.0, "total_seconds": 0.0,
-                          "skipped": 0, "normalized": 0,
+                          "break_seconds": 0.0, "segment_seconds": 0.0,
+                          "total_seconds": 0.0, "skipped": 0, "normalized": 0,
                           "lines": 0, "lines_done": 0, "lines_remaining": 0}
         break_seconds = _mid_ms(session.get("break_min_ms", 0),
                                 session.get("break_max_ms", 0))
@@ -401,7 +476,14 @@ def estimate_queue(queue_data: dict, workspace_root, cfg=None, verify: bool = Fa
 
             estimate = item["estimate"]
             typing_seconds = estimate.seconds if estimate else 0.0
-            total_seconds = typing_seconds + file_pause + file_break
+            weights = []
+            if estimate:
+                weights = estimate.unit_typing_seconds or [1.0] * estimate.units
+            ends = segment_ends(
+                weights, _effective_segment_count(entry, estimate)) if estimate else []
+            segment_total = len(ends)
+            segment_seconds = _segment_break_seconds(entry, segment_total) if estimate else 0.0
+            total_seconds = typing_seconds + file_pause + file_break + segment_seconds
             lines = estimate.lines if estimate else 0
             lines_done = _completed_lines(estimate, entry)
             if entry.get("status") == "done":
@@ -411,12 +493,15 @@ def estimate_queue(queue_data: dict, workspace_root, cfg=None, verify: bool = Fa
                 "typing_seconds": round(typing_seconds, 3),
                 "pause_seconds": round(file_pause, 3),
                 "break_seconds": round(file_break, 3),
+                "segment_seconds": round(segment_seconds, 3),
                 "total_seconds": round(total_seconds, 3),
                 "size": item["size"],
                 "missing": item["missing"],
                 "empty": item["empty"],
                 "error": item["error"],
                 "usable": usable,
+                "segments": segment_total,
+                "segment_ends": ends,
                 "skipped": estimate.skipped if estimate else 0,
                 "normalized": estimate.normalized if estimate else 0,
                 "characters": estimate.characters if estimate else 0,
@@ -428,7 +513,7 @@ def estimate_queue(queue_data: dict, workspace_root, cfg=None, verify: bool = Fa
                 "breakdown": estimate.as_dict() if estimate else None,
             }
             for key in ("typing_seconds", "pause_seconds", "break_seconds",
-                        "total_seconds", "skipped", "normalized",
+                        "segment_seconds", "total_seconds", "skipped", "normalized",
                         "lines", "lines_done", "lines_remaining"):
                 session_totals[key] += entry["estimate"][key]
 

@@ -53,6 +53,34 @@ def test_queue_save_get_and_estimates(client):
     assert response.get_json()["queue"]["pending_count"] == 2
 
 
+def test_queue_segment_settings_round_trip(client):
+    http, root = client
+    (root / "long.py").write_text("a = 1\nb = 2\nc = 3\n", encoding="utf-8")
+    payload = {"sessions": [{
+        "id": "s1",
+        "files": [{
+            "id": "long",
+            "path": "long.py",
+            "segment_count": 3,
+            "segment_breaks": [
+                {"break_min_ms": 10000, "break_max_ms": 10000},
+                {"break_min_ms": 20000, "break_max_ms": 20000},
+            ],
+        }],
+    }]}
+
+    response = http.post("/api/queue", json=payload)
+    assert response.status_code == 200
+    entry = response.get_json()["queue"]["sessions"][0]["files"][0]
+    assert entry["segment_count"] == 3
+    assert entry["segment_breaks"] == [
+        {"break_min_ms": 10000, "break_max_ms": 10000},
+        {"break_min_ms": 20000, "break_max_ms": 20000},
+    ]
+    assert entry["estimate"]["segments"] == 3
+    assert entry["estimate"]["segment_seconds"] == 30.0
+
+
 def test_queue_rejects_paths_outside_the_workspace(client):
     http, _root = client
     payload = sample_queue()

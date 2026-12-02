@@ -271,10 +271,17 @@ footer{margin-top:22px; color:#5f6980; font-size:11.5px; display:flex; justify-c
 .q-range input{width:64px; padding:5px 6px; font-size:12px}
 .q-range .dash{opacity:.55}
 .q-files{display:flex; flex-direction:column; gap:6px; margin-top:10px}
+.q-file-block{display:flex; flex-direction:column; gap:4px}
 .q-file{display:flex; align-items:center; gap:7px; padding:7px 8px; border:1px solid var(--line-soft); border-radius:10px; background:#0b0f18; flex-wrap:wrap}
 .q-file .q-path{flex:1 1 180px; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-family:var(--mono); font-size:12px}
 .q-file .q-file-est{font-family:var(--mono); font-size:11px; color:var(--muted); white-space:nowrap}
 .q-file .q-range input{width:58px}
+.q-seg-control{display:inline-flex; align-items:center; gap:4px; color:var(--muted); font-size:11px; white-space:nowrap}
+.q-seg-control input{width:52px; padding:5px 6px; font-size:12px}
+.q-seg-breaks{display:flex; flex-direction:column; gap:4px; padding:0 8px 2px 28px}
+.q-seg-break{display:flex; align-items:center; gap:8px; flex-wrap:wrap; color:var(--muted); font-size:11px}
+.q-seg-label{min-width:150px}
+.q-seg-break .q-range input{width:58px}
 .icon-btn{border:0; background:transparent; color:var(--muted); cursor:pointer; font-size:13px; padding:2px 5px; border-radius:6px; font-family:inherit}
 .icon-btn:hover{background:#1c2333; color:var(--text)}
 .icon-btn:disabled{opacity:.35; cursor:not-allowed}
@@ -289,7 +296,7 @@ footer{margin-top:22px; color:#5f6980; font-size:11.5px; display:flex; justify-c
 .row .pick{accent-color:var(--accent); margin:0 2px 0 0; cursor:pointer}
 .add-file{border:0; background:transparent; color:var(--muted); cursor:pointer; font-size:15px; line-height:1; padding:0 3px; border-radius:6px; font-family:inherit}
 .add-file:hover{color:var(--accent-2); background:rgba(67,214,165,.1)}
-.status-pill.file-pause,.status-pill.session-break{color:#ffd39a; border-color:rgba(255,180,84,.4); background:rgba(255,180,84,.09)}
+.status-pill.file-pause,.status-pill.session-break,.status-pill.segment-break,.status-pill.window-retry{color:#ffd39a; border-color:rgba(255,180,84,.4); background:rgba(255,180,84,.09)}
 #toasts{position:fixed; right:20px; bottom:20px; display:flex; flex-direction:column; gap:9px; z-index:50; max-width:380px}
 .toast{
   background:#161d2c; border:1px solid var(--line); border-left:3px solid var(--accent); border-radius:11px;
@@ -800,6 +807,51 @@ function queueFiles() {
 function queuePendingCount() {
   return queueFiles().filter(file => file.status !== "done").length;
 }
+const DEFAULT_SEGMENT_BREAK_MIN_MS = 240000;
+const DEFAULT_SEGMENT_BREAK_MAX_MS = 420000;
+const MAX_SEGMENTS = 50;
+function normalizeSegmentBreaks(entry, count) {
+  if (!Array.isArray(entry.segment_breaks)) entry.segment_breaks = [];
+  const wanted = Math.max(0, count - 1);
+  while (entry.segment_breaks.length < wanted) {
+    entry.segment_breaks.push({
+      break_min_ms: DEFAULT_SEGMENT_BREAK_MIN_MS,
+      break_max_ms: DEFAULT_SEGMENT_BREAK_MAX_MS,
+    });
+  }
+  if (entry.segment_breaks.length > wanted) entry.segment_breaks.length = wanted;
+}
+function setSegmentCount(entry, value) {
+  const count = Math.max(1, Math.min(MAX_SEGMENTS, Math.round(Number(value) || 1)));
+  entry.segment_count = count;
+  normalizeSegmentBreaks(entry, count);
+  return count;
+}
+function segmentCountInput(entry, locked) {
+  const input = document.createElement("input");
+  input.type = "number";
+  input.min = "1";
+  input.max = String(MAX_SEGMENTS);
+  input.step = "1";
+  input.value = String(entry.segment_count || 1);
+  input.className = "q-edit";
+  input.disabled = !!locked;
+  input.title = "Divide this file into equal estimated typing segments";
+  const apply = () => {
+    const count = setSegmentCount(entry, input.value);
+    input.value = String(count);
+    scheduleQueueSave();
+    renderQueue();
+  };
+  input.addEventListener("change", apply);
+  input.addEventListener("keydown", event => {
+    if (event.key === "Enter") {
+      event.preventDefault();
+      apply();
+    }
+  });
+  return input;
+}
 function ensureActiveSession() {
   const sessions = S.queue.sessions || [];
   if (!sessions.length) { S.activeSession = null; return null; }
@@ -821,7 +873,7 @@ function updateQueueHint() {
   hint.textContent = "Active session: " + (active ? active.name : "—") +
     (S.checked.size ? " · " + S.checked.size + " file(s) ticked in the tree" :
       " · tick files in the tree, then Add selected") +
-    " · pauses/breaks pick a random value in each range.";
+    " · pauses/breaks pick a random value in each range. Set segments per file for a long break between parts of the same file.";
 }
 function queueEstimateText(entry, kind) {
   const estimate = entry && entry.estimate;
@@ -834,7 +886,9 @@ function queueEstimateText(entry, kind) {
   let text = "~" + fmtDuration(estimate.typing_seconds);
   if (kind === "file") {
     text += " · " + lineText;
+    if (Number(estimate.segments) > 1) text += " · " + estimate.segments + " segments";
     if (estimate.pause_seconds) text += " + " + fmtDuration(estimate.pause_seconds) + " pause";
+    if (estimate.segment_seconds) text += " + " + fmtDuration(estimate.segment_seconds) + " segment breaks";
     if (estimate.break_seconds) text += " + " + fmtDuration(estimate.break_seconds) + " break";
     if (estimate.skipped) text += " · " + estimate.skipped + " skipped";
     if (entry.actual_ms) text += " · took " + fmtDuration(entry.actual_ms / 1000);
@@ -859,7 +913,8 @@ function queueSummaryHtml() {
     "typing <strong>~" + fmtDuration(estimate.typing_seconds) + "</strong>",
   ];
   if (estimate.pause_seconds) chips.push("file pauses <strong>" + fmtDuration(estimate.pause_seconds) + "</strong>");
-  if (estimate.break_seconds) chips.push("breaks <strong>" + fmtDuration(estimate.break_seconds) + "</strong>");
+  if (estimate.segment_seconds) chips.push("segment breaks <strong>" + fmtDuration(estimate.segment_seconds) + "</strong>");
+  if (estimate.break_seconds) chips.push("session breaks <strong>" + fmtDuration(estimate.break_seconds) + "</strong>");
   chips.push("total <strong>~" + fmtDuration(estimate.total_seconds) + "</strong>");
   if (estimate.skipped) chips.push("<strong>" + estimate.skipped + "</strong> character(s) will be skipped");
   return chips.map(text => '<span class="chip">' + text + "</span>").join("");
@@ -983,6 +1038,10 @@ function renderQueueSession(session, index, locked) {
     files.append(empty);
   }
   (session.files || []).forEach((entry, fileIndex) => {
+    const block = document.createElement("div");
+    block.className = "q-file-block";
+    const segmentCount = setSegmentCount(entry, entry.segment_count || 1);
+
     const row = document.createElement("div");
     row.className = "q-file";
 
@@ -996,6 +1055,15 @@ function renderQueueSession(session, index, locked) {
     path.textContent = entry.path;
     path.title = entry.path;
 
+    const segmentControl = document.createElement("span");
+    segmentControl.className = "q-seg-control";
+    segmentControl.append(
+      document.createTextNode("segments "),
+      segmentCountInput(entry, locked),
+    );
+    segmentControl.title = "Split this file into equal estimated typing segments. " +
+      "Each segment except the last gets its own break.";
+
     const fileEstimate = document.createElement("span");
     fileEstimate.className = "q-file-est";
     fileEstimate.dataset.fileEst = entry.id;
@@ -1003,6 +1071,7 @@ function renderQueueSession(session, index, locked) {
 
     row.append(
       status, path,
+      segmentControl,
       rangeEditor("pause", entry.pause_min_ms, entry.pause_max_ms, "sec",
         (low, high) => {
           if (low !== null) entry.pause_min_ms = Math.round(Number(low) * 1000);
@@ -1016,7 +1085,32 @@ function renderQueueSession(session, index, locked) {
         locked || fileIndex === (session.files || []).length - 1),
       iconButton("✕", "Remove file", () => removeFile(session.id, entry.id), locked),
     );
-    files.append(row);
+    block.append(row);
+
+    if (segmentCount > 1) {
+      const breaks = document.createElement("div");
+      breaks.className = "q-seg-breaks";
+      for (let segmentIndex = 0; segmentIndex < segmentCount - 1; segmentIndex += 1) {
+        const item = entry.segment_breaks[segmentIndex];
+        const breakRow = document.createElement("div");
+        breakRow.className = "q-seg-break";
+        const label = document.createElement("span");
+        label.className = "q-seg-label";
+        label.textContent = "Break after segment " + (segmentIndex + 1);
+        breakRow.append(
+          label,
+          rangeEditor("break", item.break_min_ms, item.break_max_ms, "min",
+            (low, high) => {
+              if (low !== null) item.break_min_ms = Math.round(Number(low) * 60000);
+              if (high !== null) item.break_max_ms = Math.round(Number(high) * 60000);
+              scheduleQueueSave();
+            }, locked),
+        );
+        breaks.append(breakRow);
+      }
+      block.append(breaks);
+    }
+    files.append(block);
   });
   card.append(files);
   return card;
@@ -1150,6 +1244,8 @@ function addFilesToActive(paths) {
       path,
       pause_min_ms: 15000,
       pause_max_ms: 45000,
+      segment_count: 1,
+      segment_breaks: [],
       status: "pending",
       progress: { hash: "", index: 0, units: 0 },
       actual_ms: 0,
@@ -1634,6 +1730,9 @@ function updateStatus(status) {
     if (status.queue_file_total) {
       parts.push("File " + status.queue_file_index + "/" + status.queue_file_total);
     }
+    if (Number(status.queue_segment_total) > 1) {
+      parts.push("Segment " + status.queue_segment_index + "/" + status.queue_segment_total);
+    }
     if (status.queue_file_name) parts.push(status.queue_file_name);
     if (status.queue_file_lines) {
       parts.push(fmtLines(status.queue_file_lines) + " · " +
@@ -1675,7 +1774,7 @@ function updateStatus(status) {
     } else {
       eta.textContent = "—";
     }
-    eta.title = "Estimated wall time including file pauses and session breaks";
+    eta.title = "Estimated wall time including segment breaks, file pauses and session breaks";
   } else {
     eta.textContent = "—";
     eta.title = "";
@@ -1966,8 +2065,9 @@ def _empty_queue():
     data["file_count"] = 0
     data["pending_count"] = 0
     data["estimate"] = {"typing_seconds": 0.0, "pause_seconds": 0.0,
-                        "break_seconds": 0.0, "total_seconds": 0.0,
-                        "skipped": 0, "normalized": 0}
+                        "break_seconds": 0.0, "segment_seconds": 0.0,
+                        "total_seconds": 0.0, "skipped": 0, "normalized": 0,
+                        "lines": 0, "lines_done": 0, "lines_remaining": 0}
     return data
 
 

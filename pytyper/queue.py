@@ -4,6 +4,9 @@ A queue lives inside the uploaded workspace as ``.typer_queue.json`` so it
 survives server restarts together with the files it refers to. Runtime fields
 (status/progress/timings) are kept in the same file and are preserved when the
 user edits the queue in the web UI.
+
+Each file may also be split into equal estimated-typing-time segments. Every
+boundary between segments carries its own random break range.
 """
 
 import copy
@@ -23,6 +26,9 @@ DEFAULT_FILE_PAUSE_MIN_MS = 15_000
 DEFAULT_FILE_PAUSE_MAX_MS = 45_000
 DEFAULT_SESSION_BREAK_MIN_MS = 4 * 60_000
 DEFAULT_SESSION_BREAK_MAX_MS = 7 * 60_000
+DEFAULT_SEGMENT_BREAK_MIN_MS = 4 * 60_000
+DEFAULT_SEGMENT_BREAK_MAX_MS = 7 * 60_000
+MAX_SEGMENTS = 50
 
 STATUSES = {"pending", "typing", "paused", "done", "skipped", "error"}
 
@@ -55,6 +61,29 @@ def _pair(low, high, default_low: int, default_high: int):
 
 def _clean_path(value) -> str:
     return str(value or "").replace("\\", "/").strip().strip("/")
+
+
+def _clean_segment_count(value) -> int:
+    return max(1, min(MAX_SEGMENTS, _as_int(value, 1)))
+
+
+def _clean_segment_breaks(raw_breaks, segment_count: int) -> list:
+    """Keep one break range per boundary between the file's segments."""
+    breaks = raw_breaks if isinstance(raw_breaks, list) else []
+    cleaned = []
+    for index in range(max(0, segment_count - 1)):
+        raw = breaks[index] if index < len(breaks) else {}
+        raw = raw if isinstance(raw, dict) else {}
+        low = raw.get("break_min_ms", raw.get("min_ms"))
+        high = raw.get("break_max_ms", raw.get("max_ms"))
+        low_ms, high_ms = _pair(
+            low, high,
+            DEFAULT_SEGMENT_BREAK_MIN_MS, DEFAULT_SEGMENT_BREAK_MAX_MS)
+        cleaned.append({
+            "break_min_ms": low_ms,
+            "break_max_ms": high_ms,
+        })
+    return cleaned
 
 
 def _clean_progress(value) -> dict:
@@ -106,6 +135,9 @@ def normalize(payload) -> dict:
             pause_min, pause_max = _pair(
                 pause_low, pause_high,
                 DEFAULT_FILE_PAUSE_MIN_MS, DEFAULT_FILE_PAUSE_MAX_MS)
+            segment_count = _clean_segment_count(raw_file.get("segment_count"))
+            segment_breaks = _clean_segment_breaks(
+                raw_file.get("segment_breaks"), segment_count)
             status = str(raw_file.get("status") or "pending").strip().lower()
             if status not in STATUSES:
                 status = "pending"
@@ -114,6 +146,8 @@ def normalize(payload) -> dict:
                 "path": path,
                 "pause_min_ms": pause_min,
                 "pause_max_ms": pause_max,
+                "segment_count": segment_count,
+                "segment_breaks": segment_breaks,
                 "status": status,
                 "progress": _clean_progress(raw_file.get("progress")),
                 "actual_ms": max(0, _as_int(raw_file.get("actual_ms"), 0)),
@@ -263,6 +297,8 @@ class QueueStore:
                     "path": path,
                     "pause_min_ms": pause_min_ms if pause_min_ms is not None else DEFAULT_FILE_PAUSE_MIN_MS,
                     "pause_max_ms": pause_max_ms if pause_max_ms is not None else DEFAULT_FILE_PAUSE_MAX_MS,
+                    "segment_count": 1,
+                    "segment_breaks": [],
                     "status": "pending",
                     "progress": {"hash": "", "index": 0, "units": 0},
                     "actual_ms": 0,

@@ -112,6 +112,41 @@ def test_queue_totals_and_pause_placement(tmp_path):
         session["estimate"]["total_seconds"])
 
 
+def test_queue_file_segments_split_typing_and_add_breaks(tmp_path):
+    (tmp_path / "a.py").write_text("a = 1\nb = 2\nc = 3\n", encoding="utf-8")
+    data = queue.normalize({"sessions": [{
+        "id": "s1",
+        "files": [{
+            "id": "a",
+            "path": "a.py",
+            "segment_count": 3,
+            "segment_breaks": [
+                {"break_min_ms": 10000, "break_max_ms": 10000},
+                {"break_min_ms": 20000, "break_max_ms": 20000},
+            ],
+        }],
+    }]})
+
+    enriched = estimator.estimate_queue(data, tmp_path)
+    entry = enriched["sessions"][0]["files"][0]
+    estimate = entry["estimate"]
+
+    assert estimate["segments"] == 3
+    assert estimate["segment_ends"] == [1, 2, 3]
+    assert estimate["segment_seconds"] == 30.0
+    assert estimate["total_seconds"] == pytest.approx(
+        estimate["typing_seconds"] + estimate["segment_seconds"])
+    assert enriched["sessions"][0]["estimate"]["segment_seconds"] == 30.0
+    assert enriched["estimate"]["segment_seconds"] == 30.0
+
+
+def test_segment_split_uses_typing_time_not_line_count():
+    ends = estimator.segment_ends([1.0, 1.0, 8.0], 2)
+    assert ends == [2, 3]
+    assert estimator.segment_ends([], 3) == []
+    assert estimator.segment_ends([0.0, 0.0, 0.0], 2) == [2, 3]
+
+
 def test_queue_totals_include_total_and_remaining_lines(tmp_path):
     (tmp_path / "a.py").write_text("a = 1\nb = 2\nc = 3\n", encoding="utf-8")
     (tmp_path / "b.py").write_text("x = 1\ny = 2\n", encoding="utf-8")

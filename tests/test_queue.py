@@ -29,6 +29,36 @@ def test_normalize_defaults_and_range_swapping():
     assert "unknown_key" not in data
 
 
+def test_normalize_file_segments_and_per_segment_breaks():
+    data = queue.normalize({
+        "sessions": [{
+            "files": [{
+                "path": "long.py",
+                "segment_count": 3,
+                "segment_breaks": [
+                    {"break_min_ms": 90000, "break_max_ms": 60000},
+                    {"min_ms": 120000, "max_ms": 180000},
+                ],
+            }, {
+                "path": "one.py",
+                "segment_count": 99,
+            }],
+        }],
+    })
+    segmented, plain = data["sessions"][0]["files"]
+    assert segmented["segment_count"] == 3
+    assert segmented["segment_breaks"] == [
+        {"break_min_ms": 60000, "break_max_ms": 90000},
+        {"break_min_ms": 120000, "break_max_ms": 180000},
+    ]
+    assert plain["segment_count"] == queue.MAX_SEGMENTS
+    assert len(plain["segment_breaks"]) == queue.MAX_SEGMENTS - 1
+    assert plain["segment_breaks"][0] == {
+        "break_min_ms": queue.DEFAULT_SEGMENT_BREAK_MIN_MS,
+        "break_max_ms": queue.DEFAULT_SEGMENT_BREAK_MAX_MS,
+    }
+
+
 def test_normalize_skips_entries_without_a_path_and_clamps_status():
     data = queue.normalize({
         "sessions": [{"files": [
